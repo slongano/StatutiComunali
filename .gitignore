@@ -3,18 +3,25 @@
 venv/
 env/
 
-# Cache Python
+# Cache e build Python
 __pycache__/
 *.py[cod]
 *$py.class
+*.egg-info/
+dist/
+build/
 
-# Chiavi API e variabili d'ambiente (fondamentale per l'IA)
+# Segreti e configurazioni locali
 .env
 *.key
+config/settings.yaml
 
-# File temporanei, dati scaricati e IDE
-.vscode/
-.DS_Store
+# Dati locali, download e report
 data/
 downloads/
 *.pdf
+
+# IDE e sistema
+.vscode/
+coderConfig/
+.DS_Store

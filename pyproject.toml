@@ -1,0 +1,19 @@
+[project]
+name = "statuti-comunali"
+version = "0.1.0"
+description = "Verifica e analisi IA degli Statuti Comunali e regolamenti sui referendum"
+readme = "README.md"
+requires-python = ">=3.12"
+dependencies = [
+    "pyyaml>=6.0",
+    "python-dotenv>=1.0",
+    "requests>=2.31",
+    "beautifulsoup4>=4.12",
+    "pypdf>=4.0",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8.0",
+    "ruff>=0.4",
+]

@@ -1,0 +1,21 @@
+# Configurazione generale del progetto StatutiComunali
+
+paths:
+  comuni_list: "data/input/comuni.csv"
+  downloads_dir: "data/downloads"
+  reports_dir: "data/reports"
+
+catalogs:
+  regional_url: "https://esempio-catalogo-regionale.it"
+  national_url: "https://interno.gov.it"
+
+scraper:
+  user_agent: "StatutiComunaliBot/0.1 (+https://github.com)"
+  request_timeout_sec: 20
+  delay_between_requests_sec: 2
+
+ai:
+  provider: "openai" # opzioni: openai, gemini, ollama, anthropic
+  model: "gpt-4o-mini"
+  temperature: 0.1
+  max_tokens: 4000
