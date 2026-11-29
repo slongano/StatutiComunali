@@ -11,17 +11,15 @@ __pycache__/
 dist/
 build/
 
-# Segreti e configurazioni locali
+# Segreti e variabili d'ambiente
 .env
 *.key
-config/settings.yaml
 
-# Dati locali, download e report
+# Dati locali scaricati e report generati
 data/
 downloads/
 *.pdf
 
 # IDE e sistema
 .vscode/
-coderConfig/
 .DS_Store

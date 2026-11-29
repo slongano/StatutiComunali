@@ -1,0 +1,17 @@
+paths:
+  comuni_list: "config/comuni.csv"
+  downloads_dir: "data/downloads"
+  reports_dir: "data/reports"
+
+catalogs:
+  regional_url: ""
+  national_url: ""
+
+http:
+  user_agent: "StatutiComunaliBot/0.1 (+https://github.com)"
+  request_timeout_sec: 20
+  delay_between_requests_sec: 2
+
+ai:
+  provider: ""
+  model: ""
