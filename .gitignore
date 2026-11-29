@@ -1,0 +1,20 @@
+# Ambienti virtuali
+.venv/
+venv/
+env/
+
+# Cache Python
+__pycache__/
+*.py[cod]
+*$py.class
+
+# Chiavi API e variabili d'ambiente (fondamentale per l'IA)
+.env
+*.key
+
+# File temporanei, dati scaricati e IDE
+.vscode/
+.DS_Store
+data/
+downloads/
+*.pdf
