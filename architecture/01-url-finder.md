@@ -24,7 +24,7 @@ Verificare la validità strutturale del file dei comuni (`config/comuni.csv`), c
    - **Eccezione capoluoghi di provincia:** per Trento e Bolzano la forma normale e definitiva è `https://comune.trento.it` e `https://comune.bolzano.it` (senza sigla provinciale).
    - **Dominio provinciale standard Trentino:** `https://www.comune.<slug>.tn.it`.
    - **Dominio provinciale Alto Adige (italiano e tedesco):** `https://www.comune.<slug>.bz.it` e `https://www.gemeinde.<slug_de>.bz.it`.
-   - **Varianti storiche in transizione (per gli altri comuni):** `https://www.comune.<slug>.it` e `https://www.comune<slug>.it`.
+   - **Varianti storiche in transizione (per gli altri comuni):** `https://www.comune<slug>.it`.
 4. **Fallback con ricerca web:**
    - Se nessuno dei domini candidati risponde o supera la validazione, eseguire una ricerca web mirata (es. `"Comune di <nome>" sito ufficiale`) privilegiando risultati su `.tn.it`, `.bz.it` o `.it` istituzionali.
 
