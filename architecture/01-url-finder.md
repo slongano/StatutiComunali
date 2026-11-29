@@ -21,10 +21,10 @@ Verificare la validità strutturale del file dei comuni (`config/comuni.csv`), c
 2. **Normalizzazione (`<slug>`):**
    - Convertire in minuscolo, rimuovere accenti (es. `è` -> `e`, `ò` -> `o`), eliminare completamente spazi, apostrofi e trattini (es. `Sant'Orsola Terme` -> `santorsolaterme`, `Campitello di Fassa` -> `campitellodifassa`).
 3. **Ordine dei tentativi diretti (prima della ricerca web):**
-   - Capoluoghi o casi noti senza sigla provinciale: `https://www.comune.<slug>.it` (es. `www.comune.trento.it`, `www.comune.bolzano.it`).
-   - Dominio provinciale standard Trentino: `https://www.comune.<slug>.tn.it`.
-   - Dominio provinciale Alto Adige (italiano e tedesco): `https://www.comune.<slug>.bz.it` e `https://www.gemeinde.<slug_de>.bz.it`.
-   - Varianti storiche in transizione: `https://www.comune.<slug>.it` e `https://www.comune<slug>.it`.
+   - **Eccezione capoluoghi di provincia:** per Trento e Bolzano la forma normale e definitiva è `https://comune.trento.it` e `https://comune.bolzano.it` (senza sigla provinciale).
+   - **Dominio provinciale standard Trentino:** `https://www.comune.<slug>.tn.it`.
+   - **Dominio provinciale Alto Adige (italiano e tedesco):** `https://www.comune.<slug>.bz.it` e `https://www.gemeinde.<slug_de>.bz.it`.
+   - **Varianti storiche in transizione (per gli altri comuni):** `https://www.comune.<slug>.it` e `https://www.comune<slug>.it`.
 4. **Fallback con ricerca web:**
    - Se nessuno dei domini candidati risponde o supera la validazione, eseguire una ricerca web mirata (es. `"Comune di <nome>" sito ufficiale`) privilegiando risultati su `.tn.it`, `.bz.it` o `.it` istituzionali.
 
@@ -60,8 +60,8 @@ flowchart TD
     AddCol4 --> Loop
 
     Loop --> HasURL{Cella URL valorizzata?}
-    HasURL -- Sì --> Validate[Verifica HTTP 200 + pertinenzasito comunale]
-    HasURL -- No --> TryPatterns[Prova pattern domini .tn.it / .bz.it / .it]
+    HasURL -- Sì --> Validate[Verifica HTTP 200 + pertinenza sito comunale]
+    HasURL -- No --> TryPatterns[Prova pattern capoluoghi / .tn.it / .bz.it / .it]
 
     TryPatterns --> PatternOK{Trovato e valido?}
     PatternOK -- Sì --> SetURL[Imposta URL canonico]
