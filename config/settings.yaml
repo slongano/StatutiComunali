@@ -7,6 +7,10 @@ catalogs:
   regional_url: ""
   national_url: ""
 
+url_finder:
+  partial_max_age_hours: 24
+  error_log_filename: "url_finder_error.log"
+
 http:
   user_agent: "StatutiComunaliBot/0.1 (+https://github.com)"
   request_timeout_sec: 20
