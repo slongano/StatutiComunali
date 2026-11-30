@@ -1,0 +1,407 @@
+"""CLI e coordinamento del modulo di ricerca e download."""
+
+import argparse
+import csv
+import json
+import logging
+from collections.abc import Mapping, Sequence
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any
+from urllib.parse import urlsplit
+
+import requests
+
+from src.common.logging_config import configure_logging
+from src.common.settings import load_settings, resolve_project_path
+from src.scraper.downloader import DownloadError, download_document
+from src.scraper.http_client import HttpClient, ScraperHTTPError
+from src.scraper.metadata import build_document_metadata, extract_page_metadata
+from src.scraper.models import Community, CommunityResult, DocumentCandidate
+from src.scraper.navigation import NavigationError, SiteNavigator
+from src.scraper.pdf_utils import PDFValidationError
+from src.scraper.reports import write_reports
+from src.scraper.storage import save_document
+from src.scraper.text_utils import safe_community_slug
+
+LOGGER = logging.getLogger(__name__)
+
+
+class ScraperError(ValueError):
+    """Errore di configurazione o dei dati di ingresso dello scraper."""
+
+
+def load_communities(csv_path: Path) -> list[Community]:
+    """Legge i comuni e verifica la disponibilità degli URL ufficiali."""
+    try:
+        with csv_path.open(encoding="utf-8-sig", newline="") as csv_file:
+            reader = csv.DictReader(csv_file)
+            required_columns = {
+                "codice_istat",
+                "comune",
+                "comunita_di_valle",
+                "url_sito_ufficiale",
+            }
+            missing_columns = required_columns - set(reader.fieldnames or [])
+            if missing_columns:
+                missing = ", ".join(sorted(missing_columns))
+                if "url_sito_ufficiale" in missing_columns:
+                    raise ScraperError(
+                        "La colonna 'url_sito_ufficiale' non è presente nel CSV; "
+                        "eseguire prima url_finder."
+                    )
+                raise ScraperError(f"Colonne mancanti nel CSV: {missing}")
+
+            communities: list[Community] = []
+            for line_number, row in enumerate(reader, start=2):
+                code = (row.get("codice_istat") or "").strip()
+                name = (row.get("comune") or "").strip()
+                valley = (row.get("comunita_di_valle") or "").strip()
+                official_url = (row.get("url_sito_ufficiale") or "").strip()
+                if not all((code, name, valley)):
+                    raise ScraperError(
+                        f"Riga {line_number}: codice_istat, comune e "
+                        "comunita_di_valle sono obbligatori."
+                    )
+                if not official_url:
+                    raise ScraperError(
+                        f"Riga {line_number}, comune {name}: URL ufficiale mancante; "
+                        "eseguire prima url_finder."
+                    )
+                try:
+                    parsed_url = urlsplit(official_url)
+                except ValueError as error:
+                    raise ScraperError(
+                        f"Riga {line_number}, comune {name}: URL ufficiale non valido."
+                    ) from error
+                if not parsed_url.scheme or not parsed_url.hostname:
+                    raise ScraperError(
+                        f"Riga {line_number}, comune {name}: URL ufficiale non valido."
+                    )
+                slug = safe_community_slug(name)
+                if not slug:
+                    raise ScraperError(
+                        f"Riga {line_number}, comune {name}: slug non valido."
+                    )
+                communities.append(
+                    Community(
+                        codice_istat=code,
+                        comune=name,
+                        comunita_di_valle=valley,
+                        url_sito_ufficiale=official_url,
+                        slug=slug,
+                    )
+                )
+    except csv.Error as error:
+        raise ScraperError(f"CSV non valido in {csv_path}: {error}") from error
+    return communities
+
+
+def run_scraper(
+    settings: Mapping[str, Any],
+    *,
+    dry_run: bool = False,
+    continue_after_error: bool = False,
+    comune: str | None = None,
+    force: bool = False,
+    quiet: bool = False,
+    session: requests.Session | None = None,
+) -> int:
+    """Esegue ricerca, download e generazione dei report."""
+    paths = _mapping_section(settings, "paths")
+    scraper_settings = _mapping_section(settings, "scraper")
+    csv_path = resolve_project_path(str(paths["comuni_list"]))
+    downloads_dir = resolve_project_path(str(paths["downloads_dir"]))
+    reports_dir = resolve_project_path(str(paths["reports_dir"]))
+    communities = load_communities(csv_path)
+    if comune:
+        communities = _select_community(communities, comune)
+
+    client = HttpClient(_mapping_section(settings, "http"), session)
+    navigator = SiteNavigator(settings, client)
+    results: list[CommunityResult] = []
+    exit_code = 0
+    error_handler: logging.FileHandler | None = None
+    if not dry_run:
+        reports_dir.mkdir(parents=True, exist_ok=True)
+        error_handler = logging.FileHandler(
+            reports_dir / str(scraper_settings["error_log_filename"]),
+            encoding="utf-8",
+        )
+        error_handler.setFormatter(
+            logging.Formatter("%(asctime)s %(levelname)s %(message)s")
+        )
+        LOGGER.addHandler(error_handler)
+
+    scraper_logger = logging.getLogger("src.scraper")
+    previous_log_level = scraper_logger.level
+    if quiet:
+        scraper_logger.setLevel(logging.WARNING)
+
+    try:
+        for community in communities:
+            try:
+                result = _process_community(
+                    community,
+                    navigator,
+                    client,
+                    settings,
+                    downloads_dir,
+                    dry_run=dry_run,
+                    force=force,
+                )
+            except (
+                DownloadError,
+                NavigationError,
+                PDFValidationError,
+                ScraperHTTPError,
+                requests.RequestException,
+                OSError,
+            ) as error:
+                result = CommunityResult(community=community, errors=[str(error)])
+            results.append(result)
+
+            for error in result.errors:
+                LOGGER.error(
+                    "Comune %s (%s): %s",
+                    community.comune,
+                    community.codice_istat,
+                    error,
+                )
+            if result.errors and not continue_after_error:
+                exit_code = 1
+                break
+
+        if not dry_run:
+            summary = write_reports(
+                results,
+                reports_dir,
+                downloads_dir,
+                dict(scraper_settings),
+            )
+            LOGGER.info(
+                "Report scraper generati: %d comuni analizzati, %d statuti e %d regolamenti.",
+                summary["comuni_analizzati"],
+                summary["statuti_trovati"],
+                summary["regolamenti_referendum_trovati"],
+            )
+    finally:
+        if error_handler is not None:
+            LOGGER.removeHandler(error_handler)
+            error_handler.close()
+        client.close()
+        if quiet:
+            scraper_logger.setLevel(previous_log_level)
+    return exit_code
+
+
+def _process_community(
+    community: Community,
+    navigator: SiteNavigator,
+    client: HttpClient,
+    settings: Mapping[str, Any],
+    downloads_dir: Path,
+    *,
+    dry_run: bool,
+    force: bool,
+) -> CommunityResult:
+    """Trova, verifica e archivia i documenti di un comune."""
+    scraper_settings = _mapping_section(settings, "scraper")
+    candidates = navigator.find_documents(community)
+    result = CommunityResult(community=community)
+    found_kinds = {candidate.tipo_documento for candidate in candidates}
+
+    for candidate in candidates:
+        try:
+            metadata, language_anomaly = _process_candidate(
+                community,
+                candidate,
+                navigator,
+                client,
+                downloads_dir,
+                scraper_settings,
+                dry_run=dry_run,
+                force=force,
+            )
+        except (
+            DownloadError,
+            NavigationError,
+            PDFValidationError,
+            ScraperHTTPError,
+            requests.RequestException,
+            OSError,
+        ) as error:
+            result.errors.append(f"{candidate.titolo_ufficiale}: {error}")
+            continue
+
+        result.documents.append(metadata)
+        if language_anomaly:
+            result.anomalies.append(f"{candidate.titolo_ufficiale}: {language_anomaly}")
+            LOGGER.warning(
+                "Anomalia lingua per %s, comune %s: %s",
+                candidate.titolo_ufficiale,
+                community.comune,
+                language_anomaly,
+            )
+        if not dry_run:
+            LOGGER.info(
+                "%s: %s salvato come %s (%s)",
+                community.comune,
+                candidate.tipo_documento,
+                metadata["nome_file"],
+                metadata["stato"],
+            )
+
+    if "statuto" not in found_kinds:
+        result.errors.append("Statuto comunale non trovato.")
+    if "regolamento" not in found_kinds:
+        result.errors.append(
+            "Nessun regolamento su referendum o partecipazione popolare trovato."
+        )
+    return result
+
+
+def _process_candidate(
+    community: Community,
+    candidate: DocumentCandidate,
+    navigator: SiteNavigator,
+    client: HttpClient,
+    downloads_dir: Path,
+    scraper_settings: Mapping[str, Any],
+    *,
+    dry_run: bool,
+    force: bool,
+) -> tuple[dict[str, Any], str | None]:
+    """Estrae i metadati e, fuori dal dry-run, scarica un candidato."""
+    page_metadata = extract_page_metadata(
+        navigator.get_page_html(candidate.pagina_scheda_url)
+    )
+    if dry_run:
+        metadata = build_document_metadata(
+            community,
+            candidate,
+            page_metadata,
+            stato="individuato",
+        )
+        LOGGER.info(
+            "Dry-run %s (%s): %s",
+            community.comune,
+            candidate.tipo_documento,
+            json.dumps(metadata, ensure_ascii=False),
+        )
+        return metadata, None
+
+    downloaded = download_document(candidate, client, scraper_settings)
+    metadata = build_document_metadata(
+        community,
+        candidate,
+        page_metadata,
+        data_download=datetime.now(UTC).isoformat(),
+        hash_sha256=downloaded.hash_sha256,
+        lingua_rilevata=downloaded.lingua_rilevata,
+        stato="scaricato",
+    )
+    metadata["file_url"] = downloaded.file_url
+    metadata["estensione_file"] = downloaded.file_extension
+    if downloaded.anomalia_lingua:
+        metadata["anomalia"] = downloaded.anomalia_lingua
+    saved_metadata = save_document(
+        downloaded.content,
+        metadata,
+        downloads_dir,
+        scraper_settings,
+        force=force,
+    )
+    return saved_metadata, downloaded.anomalia_lingua
+
+
+def _select_community(
+    communities: list[Community],
+    value: str,
+) -> list[Community]:
+    """Seleziona un comune usando codice ISTAT, nome completo o slug."""
+    query = value.strip()
+    normalized_query = safe_community_slug(query)
+    matches = [
+        community
+        for community in communities
+        if community.codice_istat == query
+        or community.comune.casefold() == query.casefold()
+        or community.slug == normalized_query
+    ]
+    if not matches:
+        raise ScraperError(f"Nessun comune corrisponde a '{value}'.")
+    if len(matches) > 1:
+        names = ", ".join(
+            f"{community.comune} ({community.codice_istat})" for community in matches
+        )
+        raise ScraperError(f"Il valore '{value}' è ambiguo: {names}.")
+    return matches
+
+
+def _mapping_section(settings: Mapping[str, Any], name: str) -> Mapping[str, Any]:
+    """Recupera una sezione YAML e ne verifica il tipo."""
+    value = settings.get(name)
+    if not isinstance(value, Mapping):
+        raise ScraperError(
+            f"La sezione '{name}' di settings.yaml deve essere una mappa."
+        )
+    return value
+
+
+def build_parser() -> argparse.ArgumentParser:
+    """Crea il parser CLI dello scraper."""
+    parser = argparse.ArgumentParser(
+        description="Ricerca e scarica statuti e regolamenti comunali."
+    )
+    parser.add_argument(
+        "-d",
+        "--dry-run",
+        action="store_true",
+        help="Individua documenti e metadati senza scaricare o scrivere file.",
+    )
+    parser.add_argument(
+        "-c",
+        "--continue-after-error",
+        action="store_true",
+        help="Registra gli errori e prosegue con il comune successivo.",
+    )
+    parser.add_argument(
+        "--comune",
+        help="Limita l'esecuzione a codice ISTAT, nome o slug del comune.",
+    )
+    parser.add_argument(
+        "--force",
+        action="store_true",
+        help="Forza il risalvataggio anche se il file ha lo stesso hash.",
+    )
+    parser.add_argument(
+        "-q",
+        "--quiet",
+        action="store_true",
+        help="Sopprime i messaggi informativi di avanzamento.",
+    )
+    return parser
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    """Carica la configurazione e avvia il programma CLI."""
+    args = build_parser().parse_args(argv)
+    try:
+        settings = load_settings()
+        configure_logging(settings)
+        return run_scraper(
+            settings,
+            dry_run=args.dry_run,
+            continue_after_error=args.continue_after_error,
+            comune=args.comune,
+            force=args.force,
+            quiet=args.quiet,
+        )
+    except (OSError, ScraperError, ValueError) as error:
+        LOGGER.error("%s", error)
+        return 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

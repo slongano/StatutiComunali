@@ -44,10 +44,13 @@ data/downloads/<slug>/
    - Controllare innanzitutto le rotte standard dei portali **OpenCity Italia / Comunweb** (es. `/Amministrazione/Documenti-e-dati/Statuto`, `/Amministrazione/Documenti-e-dati/Regolamenti`, `/Amministrazione-Trasparente/Disposizioni-generali/Atti-generali`) e dei portali **RIS / Gem2Go** (es. `/Verordnungen`, `/Statut`).
 3. **Esplorazione mirata dei link interni:**
    - Se i percorsi noti non danno esito, esplorare dalla home page i link di navigazione pertinenti (*Amministrazione*, *Documenti e dati*, *Statuto*, *Regolamenti*, *Amministrazione Trasparente*, *Atti generali*) fino a una profondità massima configurabile (es. 3 livelli), rispettando `delay_between_requests_sec`.
-4. **Individuazione dei documenti target:**
+4. **Ricerca interna del portale:**
+   - Se dopo l'esplorazione mirata manca ancora uno dei documenti, rilevare i form GET di ricerca interni presenti nelle pagine visitate e inviare le query configurate in `internal_search_queries`.
+   - Aprire solo i risultati interni al dominio ufficiale che corrispondono al tipo di documento cercato e limitare il numero di pagine di risultato con `internal_search_max_results`.
+5. **Individuazione dei documenti target:**
    - **Statuto:** cercare la pagina scheda o il link diretto relativo allo *Statuto Comunale* vigente (escludendo bozze o avvisi di avvio procedimento).
    - **Regolamenti:** nella sezione regolamenti o atti generali, filtrare tutti i documenti il cui titolo o descrizione contenga parole chiave legate ai referendum o alla partecipazione popolare (`referendum`, `partecipazione`, `istituti di partecipazione`, `consultazione popolare`, `iniziativa popolare`, e relativi equivalenti tedeschi `Volksbefragung`, `Volksabstimmung`, `Bürgerbeteiligung`).
-5. **Estrazione metadati dalla pagina scheda:**
+6. **Estrazione metadati dalla pagina scheda:**
    - Prima di scaricare il PDF, analizzare l'HTML della pagina descrittiva per estrarre eventuali date di ultima modifica, date di pubblicazione o estremi di approvazione consigliare.
 
 ## Flusso operativo
@@ -61,7 +64,10 @@ flowchart TD
 
     Loop --> LangCheck[Verifica versione italiana del sito]
     LangCheck --> Nav[Esplora percorsi CMS noti e link istituzionali]
-    Nav --> FindDocs[Cerca scheda/PDF Statuto e Regolamenti referendum]
+    Nav --> InternalSearch{Mancano documenti?}
+    InternalSearch -- Sì --> SearchSite[Rileva e usa la ricerca interna del portale]
+    InternalSearch -- No --> FindDocs[Cerca scheda/PDF Statuto e Regolamenti referendum]
+    SearchSite --> FindDocs
 
     FindDocs --> Found{Documenti trovati?}
     Found -- No --> HandleErr[Gestione documento mancante / errore]
