@@ -4,31 +4,17 @@ paths:
   reports_dir: "data/reports"
 
 catalogs:
-  regional_url: ""
-  national_url: ""
+  regional_url: "https://regione.taa.it"
+  national_url: "https://interno.gov.it"
 
 url_finder:
   partial_max_age_hours: 24
   error_log_filename: "url_finder_error.log"
-  search_max_results: 10
-  preferred_search_domain_suffixes:
-    - ".tn.it"
-    - ".bz.it"
-    - ".it"
-  domains:
-    capital: "https://comune.{slug}.it"
-    trentino: "https://www.comune.{slug}.tn.it"
-    south_tyrol_italian: "https://www.comune.{slug}.bz.it"
-    south_tyrol_german: "https://www.gemeinde.{slug}.bz.it"
-    historical: "https://www.comune{slug}.it"
 
 http:
   user_agent: "StatutiComunaliBot/0.1 (+https://github.com)"
   request_timeout_sec: 20
   delay_between_requests_sec: 2
-  allowed_url_schemes:
-    - "http"
-    - "https"
 
 ai:
   provider: ""
