@@ -15,6 +15,100 @@ http:
   user_agent: "StatutiComunaliBot/0.1 (+https://github.com)"
   request_timeout_sec: 20
   delay_between_requests_sec: 2
+  allowed_url_schemes:
+    - "http"
+    - "https"
+
+scraper:
+  max_document_link_depth: 2
+  max_pdf_pages_for_language_check: 3
+  max_filename_length: 100
+  language_codes:
+    italian:
+      - "it"
+    german:
+      - "de"
+      - "deu"
+  partial_suffix: ".partial"
+  statute_filename: "Statuto"
+  pdf_extension: ".pdf"
+  signed_pdf_extension: ".pdf.p7m"
+  metadata_suffix: ".meta.json"
+  error_log_filename: "scraper_error.log"
+  summary_filename: "scraper_summary.json"
+  report_filename: "scraper_report.md"
+  document_extensions:
+    - ".pdf"
+    - ".p7m"
+  known_paths:
+    - path: "/Amministrazione/Documenti-e-dati/Statuto"
+      context: "statuto"
+    - path: "/Amministrazione/Documenti-e-dati/Documenti-funzionamento-interno/Statuto-del-Comune"
+      context: "statuto"
+    - path: "/Amministrazione/Documenti-e-dati/Documenti-funzionamento-interno/Statuto"
+      context: "statuto"
+    - path: "/Amministrazione/Documenti-e-dati/Regolamenti"
+      context: "regolamenti"
+    - path: "/Amministrazione/Documenti-e-dati/Documenti-funzionamento-interno/Regolamento-sugli-istituti-di-partecipazione-popolare"
+      context: "regolamento"
+    - path: "/Amministrazione-Trasparente/Disposizioni-generali/Atti-generali"
+      context: "regolamenti"
+    - path: "/Verordnungen"
+      context: "regolamenti"
+    - path: "/Statut"
+      context: "statuto"
+  internal_search_queries:
+    statuto:
+      - "statuto {comune}"
+      - "gemeindesatzung {comune}"
+    regolamento:
+      - "regolamento referendum"
+      - "istituti di partecipazione"
+      - "regolamento partecipazione"
+      - "partecipazione popolare"
+      - "volksbefragung verordnung"
+  internal_search_max_results: 5
+  statute_keywords:
+    - "statuto comunale"
+    - "statuto"
+    - "gemeindesatzung"
+    - "gemeinde statut"
+    - "gemeindestatut"
+  statute_excluded_keywords:
+    - "bozza"
+    - "bozze"
+    - "entwurf"
+    - "avvio del procedimento"
+    - "procedimento di approvazione"
+    - "proposta di statuto"
+  referendum_keywords:
+    - "referendum"
+    - "partecipazione"
+    - "istituti di partecipazione"
+    - "consultazione popolare"
+    - "iniziativa popolare"
+    - "volksbefragung"
+    - "volksabstimmung"
+    - "bürgerbeteiligung"
+    - "buergerbeteiligung"
+  regulation_document_keywords:
+    - "regolamento"
+    - "verordnung"
+    - "gemeindeverordnung"
+  italian_language_markers:
+    - "statuto"
+    - "comune"
+    - "regolamento"
+    - "consiglio comunale"
+    - "articolo"
+    - "deliberazione"
+  german_language_markers:
+    - "gemeinde"
+    - "gemeindesatzung"
+    - "verordnung"
+    - "gemeinderat"
+    - "artikel"
+    - "beschluss"
 
 ai:
   provider: ""

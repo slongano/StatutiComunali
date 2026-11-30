@@ -127,7 +127,7 @@ class SiteNavigator:
         """Restituisce tutti i documenti target individuati per il comune."""
         home_url = community.url_sito_ufficiale
         home_host = urlsplit(home_url).hostname
-        max_depth = int(self._scraper.get("max_navigation_depth", 3))
+        max_document_link_depth = int(self._scraper.get("max_document_link_depth", 2))
         queue: deque[tuple[str, int, PageContext | None, str | None, str]] = deque(
             [(home_url, 0, None, None, home_url)]
         )
@@ -153,9 +153,6 @@ class SiteNavigator:
                 queued_urls.add(route_url)
 
         visited: set[str] = set()
-        navigation_queue: deque[
-            tuple[str, int, PageContext | None, str | None, str]
-        ] = deque()
         documents: dict[tuple[str, str], DocumentCandidate] = {}
         italian_version_queued = False
 
@@ -222,12 +219,8 @@ class SiteNavigator:
                     queue.appendleft((italian_url, depth, None, None, final_url))
                     queued_urls.add(italian_url)
 
-            if depth >= max_depth:
+            if depth >= max_document_link_depth:
                 continue
-            navigation_keywords = [
-                fold_text(str(keyword))
-                for keyword in self._scraper.get("navigation_keywords", [])
-            ]
             for anchor in soup.select("a[href]"):
                 href = str(anchor.get("href", "")).strip()
                 target_url = urljoin(final_url, href)
@@ -262,47 +255,25 @@ class SiteNavigator:
                 )
                 if is_file:
                     continue
-                is_navigation = any(
-                    keyword in fold_text(search_text) for keyword in navigation_keywords
-                )
-                if kind is None and not is_navigation:
+                if kind is None:
                     continue
                 nearby_title = _nearby_description(anchor)
                 context_title = None
-                if kind:
-                    if _classify_document(label, self._scraper) == kind:
-                        context_title = label
-                    elif _classify_document(nearby_title, self._scraper) == kind:
-                        context_title = nearby_title
-                    else:
-                        context_title = _title_from_url(target_url)
+                if _classify_document(label, self._scraper) == kind:
+                    context_title = label
+                elif _classify_document(nearby_title, self._scraper) == kind:
+                    context_title = nearby_title
+                else:
+                    context_title = _title_from_url(target_url)
                 entry = (
                     target_url,
                     depth + 1,
-                    kind
-                    or (
-                        "regolamenti"
-                        if context_type == "regolamenti"
-                        or _is_regulation_section(search_text, self._scraper)
-                        else None
-                    ),
+                    kind,
                     context_title,
                     final_url,
                 )
-                if kind is not None:
-                    queue.append(entry)
-                else:
-                    navigation_queue.append(entry)
+                queue.append(entry)
                 queued_urls.add(target_url)
-
-            if not queue and navigation_queue:
-                found_kinds = {
-                    document.tipo_documento for document in documents.values()
-                }
-                if {"statuto", "regolamento"}.issubset(found_kinds):
-                    break
-                queue.extend(navigation_queue)
-                navigation_queue.clear()
 
         found_kinds = {document.tipo_documento for document in documents.values()}
         if search_forms and not {"statuto", "regolamento"}.issubset(found_kinds):
@@ -526,18 +497,6 @@ def _is_regulation_document(
     )
 
 
-def _is_regulation_section(
-    text: str,
-    scraper_settings: Mapping[str, Any],
-) -> bool:
-    """Riconosce link a sezioni che raccolgono regolamenti e atti generali."""
-    normalized = fold_text(text)
-    return any(
-        fold_text(str(keyword)) in normalized
-        for keyword in scraper_settings["regulation_section_keywords"]
-    )
-
-
 def _is_excluded_statute(
     text: str,
     scraper_settings: Mapping[str, Any],
@@ -553,7 +512,7 @@ def _is_excluded_statute(
 def _nearby_description(anchor: Any) -> str:
     """Recupera il testo breve del contenitore immediato del collegamento."""
     parent = anchor.parent
-    if parent is None or parent.name in {"body", "html"}:
+    if parent is None or parent.name in {"[document]", "body", "html"}:
         return ""
     text = parent.get_text(" ", strip=True)
     return text if len(text) <= 500 else ""

@@ -43,9 +43,10 @@ data/downloads/<slug>/
 2. **Percorsi noti dei CMS istituzionali:**
    - Controllare innanzitutto le rotte standard dei portali **OpenCity Italia / Comunweb** (es. `/Amministrazione/Documenti-e-dati/Statuto`, `/Amministrazione/Documenti-e-dati/Regolamenti`, `/Amministrazione-Trasparente/Disposizioni-generali/Atti-generali`) e dei portali **RIS / Gem2Go** (es. `/Verordnungen`, `/Statut`).
 3. **Esplorazione mirata dei link interni:**
-   - Se i percorsi noti non danno esito, esplorare dalla home page i link di navigazione pertinenti (*Amministrazione*, *Documenti e dati*, *Statuto*, *Regolamenti*, *Amministrazione Trasparente*, *Atti generali*) fino a una profondità massima configurabile (es. 3 livelli), rispettando `delay_between_requests_sec`.
+   - Dalle rotte note, seguire solo collegamenti diretti a schede o file che identificano chiaramente uno Statuto o un regolamento target, fino alla profondità `max_document_link_depth` (2 livelli per impostazione predefinita).
+   - Non attraversare menu o sezioni generiche, inclusi l'albero di **Amministrazione Trasparente** e le sottosezioni di bandi e appalti. La rotta specifica `Disposizioni-generali/Atti-generali` resta controllata come percorso noto.
 4. **Ricerca interna del portale:**
-   - Se dopo l'esplorazione mirata manca ancora uno dei documenti, rilevare i form GET di ricerca interni presenti nelle pagine visitate e inviare le query configurate in `internal_search_queries`.
+   - Se dopo i percorsi noti e gli eventuali collegamenti diretti manca ancora uno dei documenti, usare i form GET di ricerca interni presenti nelle pagine visitate e inviare le query configurate in `internal_search_queries`; non sostituire la ricerca con la scansione dei menu.
    - Aprire solo i risultati interni al dominio ufficiale che corrispondono al tipo di documento cercato e limitare il numero di pagine di risultato con `internal_search_max_results`.
 5. **Individuazione dei documenti target:**
    - **Statuto:** cercare la pagina scheda o il link diretto relativo allo *Statuto Comunale* vigente (escludendo bozze o avvisi di avvio procedimento).
@@ -63,7 +64,7 @@ flowchart TD
     CheckCol -- Sì --> Loop{Per ogni comune}
 
     Loop --> LangCheck[Verifica versione italiana del sito]
-    LangCheck --> Nav[Esplora percorsi CMS noti e link istituzionali]
+    LangCheck --> Nav[Controlla rotte note e link diretti alle schede documentali]
     Nav --> InternalSearch{Mancano documenti?}
     InternalSearch -- Sì --> SearchSite[Rileva e usa la ricerca interna del portale]
     InternalSearch -- No --> FindDocs[Cerca scheda/PDF Statuto e Regolamenti referendum]

@@ -13,6 +13,7 @@ import pytest
 import requests
 from pypdf import PdfWriter
 
+from src.common.settings import load_settings
 from src.scraper.main import ScraperError, build_parser, load_communities, run_scraper
 from src.scraper.metadata import (
     build_document_metadata,
@@ -46,11 +47,6 @@ _SCRAPER_SETTINGS = {
         "verordnung",
         "gemeindeverordnung",
     ],
-    "regulation_section_keywords": [
-        "regolamenti",
-        "verordnungen",
-        "atti generali",
-    ],
     "italian_language_markers": ["statuto", "comune", "regolamento"],
     "german_language_markers": ["gemeinde", "verordnung", "gemeinderat"],
     "max_pdf_pages_for_language_check": 3,
@@ -64,8 +60,7 @@ _SCRAPER_SETTINGS = {
     "summary_filename": "scraper_summary.json",
     "report_filename": "scraper_report.md",
     "known_paths": [],
-    "navigation_keywords": [],
-    "max_navigation_depth": 3,
+    "max_document_link_depth": 2,
     "language_codes": {"italian": ["it"], "german": ["de", "deu"]},
 }
 
@@ -346,7 +341,6 @@ def test_navigator_follows_document_links_to_pdf_endpoints() -> None:
         "scraper": {
             **_SCRAPER_SETTINGS,
             "known_paths": [{"path": "/regolamenti", "context": "regolamenti"}],
-            "navigation_keywords": ["amministrazione", "referendum"],
         },
     }
 
@@ -430,6 +424,78 @@ def test_navigator_uses_capriana_statute_route() -> None:
     assert documents[0].tipo_documento == "statuto"
     assert documents[0].pagina_scheda_url == statute_page
     assert documents[0].file_url == statute_pdf
+
+
+def test_navigator_skips_broad_transparency_tree_and_procurement_links() -> None:
+    home_url = "https://comune.example.it/"
+    documents_url = "https://comune.example.it/Amministrazione/Documenti-e-dati"
+    acts_url = (
+        "https://comune.example.it/Amministrazione-Trasparente/"
+        "Disposizioni-generali/Atti-generali"
+    )
+    home_html = """
+    <a href="/Amministrazione">Amministrazione</a>
+    <a href="/Amministrazione-Trasparente">Amministrazione Trasparente</a>
+    <a href="/Amministrazione-Trasparente/Bandi-di-gara-e-contratti">
+      Bandi di gara e contratti
+    </a>
+    <a href="/Amministrazione/Documenti-e-dati">Documenti e dati</a>
+    """
+    acts_html = (
+        "<html><body>"
+        '<a href="/Amministrazione-Trasparente/Bandi-di-gara-e-contratti">'
+        "Bandi di gara e contratti</a></body></html>"
+    )
+    responses = {
+        home_url: SimpleNamespace(
+            status_code=200,
+            url=home_url,
+            content=home_html.encode(),
+            text=home_html,
+            headers={"Content-Type": "text/html"},
+        ),
+        documents_url: SimpleNamespace(
+            status_code=200,
+            url=documents_url,
+            content=b"<html><body>Documenti e dati</body></html>",
+            text="<html><body>Documenti e dati</body></html>",
+            headers={"Content-Type": "text/html"},
+        ),
+        acts_url: SimpleNamespace(
+            status_code=200,
+            url=acts_url,
+            content=acts_html.encode(),
+            text=acts_html,
+            headers={"Content-Type": "text/html"},
+        ),
+    }
+    client = Mock()
+    client.get.side_effect = lambda url: responses.get(
+        url,
+        SimpleNamespace(status_code=404, url=url, content=b"", text="", headers={}),
+    )
+    settings = load_settings()
+    settings["scraper"]["known_paths"] = [
+        {
+            "path": (
+                "/Amministrazione-Trasparente/Disposizioni-generali/Atti-generali"
+            ),
+            "context": "regolamenti",
+        }
+    ]
+    settings["scraper"]["internal_search_queries"] = {}
+
+    SiteNavigator(settings, client).find_documents(_community())
+
+    requested_urls = [call.args[0] for call in client.get.call_args_list]
+    assert acts_url in requested_urls
+    assert documents_url not in requested_urls
+    assert "https://comune.example.it/Amministrazione" not in requested_urls
+    assert "https://comune.example.it/Amministrazione-Trasparente" not in requested_urls
+    assert (
+        "https://comune.example.it/Amministrazione-Trasparente/"
+        "Bandi-di-gara-e-contratti"
+    ) not in requested_urls
 
 
 @pytest.mark.parametrize(
