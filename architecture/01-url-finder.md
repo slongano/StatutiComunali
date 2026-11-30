@@ -20,9 +20,12 @@ Verificare la validità strutturale del file dei comuni (`config/comuni.csv`), c
    - Per comuni bilingui separati da `-` (es. `Campitello di Fassa-Ciampedel`, `Fierozzo-Vlarötz`, `Ora-Auer`), estrarre la parte in italiano (normalmente la prima) per i domini `.it`/`.tn.it`, mantenendo eventuali alias nelle altre lingue ufficiali (tedesco/ladino) per i domini `.bz.it` (es. `gemeinde.auer.bz.it`) e per la validazione del contenuto.
 2. **Normalizzazione (`<slug>`):**
    - Convertire in minuscolo, rimuovere accenti (es. `è` -> `e`, `ò` -> `o`), eliminare completamente spazi, apostrofi e trattini (es. `Sant'Orsola Terme` -> `santorsolaterme`, `Campitello di Fassa` -> `campitellodifassa`).
+   - Per un nome che contiene `-`, provare prima lo slug dell'intero nome normalizzato. Se il candidato `.tn.it` non supera la validazione, riprovare con lo slug della parte prima del primo trattino, mantenendo lo stesso controllo del contenuto. Il trattino da solo non determina quale tentativo avrà successo.
+   - Se non si trova il sito con lo slug completo, provare anche slug progressivamente abbreviati rimuovendo una parola finale alla volta (es. `Pergine Valsugana`: `perginevalsugana`, poi `pergine`). Ogni variante deve superare la validazione del contenuto.
+   - Includere inoltre, come varianti successive, lo slug con le parole separate da trattini e, per i nomi senza trattino, lo slug dell'ultimo componente (es. `Castello Tesino`: `castello-tesino`; `Altopiano della Vigolana`: `vigolana`). Anche queste varianti devono superare la validazione del contenuto.
 3. **Ordine dei tentativi diretti (prima della ricerca web):**
    - **Eccezione capoluoghi di provincia:** per Trento e Bolzano la forma normale e definitiva è `https://comune.trento.it` e `https://comune.bolzano.it` (senza sigla provinciale).
-   - **Dominio provinciale standard Trentino:** `https://www.comune.<slug>.tn.it`.
+   - **Dominio provinciale standard Trentino:** `https://www.comune.<slug>.tn.it`, prima con lo slug completo e poi, se necessario, con quello abbreviato prima del trattino.
    - **Dominio provinciale Alto Adige (italiano e tedesco):** `https://www.comune.<slug>.bz.it` e `https://www.gemeinde.<slug_de>.bz.it`.
    - **Varianti storiche in transizione (per gli altri comuni):** `https://www.comune<slug>.it`.
 4. **Fallback con ricerca web:**
