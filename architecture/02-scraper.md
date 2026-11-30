@@ -1,0 +1,83 @@
+# Modulo 2: Ricerca e Download Statuti e Regolamenti (`src/scraper`)
+
+## Obiettivo
+Accedere ai siti ufficiali dei comuni elencati in `config/comuni.csv` (colonna `url_sito_ufficiale`), individuare le pagine descrittive e scaricare lo Statuto Comunale vigente e i regolamenti attuativi sui referendum e sulla partecipazione popolare, salvando i file e i relativi metadati in formato JSON.
+
+## Opzioni da riga di comando (CLI)
+- `-d`, `--dry-run`: Naviga le pagine e individua i documenti e i metadati, mostra l'esito a schermo, ma non scarica i PDF né scrive file su disco.
+- `-c`, `--continue-after-error`: In caso di errore di rete, documento mancante o file non valido su un comune, registra il dettaglio in `data/reports/scraper_error.log` e prosegue con i comuni successivi.
+- `--comune <valore>`: Esegue lo scraper solo per il comune specificato (per `codice_istat` o nome/slug), utile per test mirati.
+- `--force`: Forza il riscaricamento e la sovrascrittura dei file anche se già presenti localmente con lo stesso hash.
+
+## Struttura di Output (`data/downloads/<slug>/`)
+Per ogni comune viene creata una cartella nominata con lo `<slug>` normalizzato (senza codice ISTAT e senza sottocartelle):
+
+```text
+data/downloads/<slug>/
+├── Statuto.pdf
+├── Statuto.meta.json
+├── <NomeUfficialeRegolamento>.pdf
+└── <NomeUfficialeRegolamento>.meta.json
+```
+
+- **Convenzione nomi:**
+  - Lo statuto viene sempre salvato come `Statuto.pdf` (o `Statuto.pdf.p7m` se firmato digitalmente) affiancato da `Statuto.meta.json`.
+  - Ogni regolamento trovato viene salvato con il proprio titolo ufficiale sanitizzato per il filesystem (es. `Regolamento_sugli_istituti_di_partecipazione.pdf`) affiancato dal corrispondente `.meta.json`.
+- **Struttura del file `.meta.json`:**
+  - `codice_istat`, `comune`, `comunita_di_valle`, `slug`
+  - `tipo_documento`: `"statuto"` oppure `"regolamento"`
+  - `titolo_ufficiale`: titolo del documento così come riportato nella pagina o nel link
+  - `pagina_scheda_url`: URL della pagina HTML descrittiva da cui è stato estratto il link
+  - `file_url`: URL diretto del file scaricato
+  - `data_ultima_modifica_pagina`: data di aggiornamento/modifica estratta dalla scheda HTML (se presente, altrimenti `null`)
+  - `estremi_approvazione`: eventuali riferimenti a delibera/data di approvazione estratti dalla scheda HTML (se presenti, altrimenti `null`)
+  - `lingua_rilevata`: `"it"`, `"bilingue_it_de"` o `"de"`
+  - `data_download`: timestamp ISO 8601 del download
+  - `hash_sha256`: impronta SHA-256 del file scaricato
+  - `stato`: es. `"scaricato"`, `"aggiornato"`, `"invariato"`, `"mancante"`
+
+## Strategia di Navigazione e Ricerca Documenti
+1. **Gestione multilingua (Comuni bilingui / Alto Adige):**
+   - Verificare se il portale offre una versione italiana (es. selettore lingua `ITA` o percorso `/it/`) e navigare prioritariamente quella.
+   - Se un documento è disponibile solo con titolo in tedesco (es. *Gemeindesatzung*, *Verordnung über die Volksbefragung*), scaricarlo e verificare tramite estrazione del testo iniziale del PDF se il documento è bilingue (italiano/tedesco); in caso contrario segnalare l'anomalia nei metadati e nei log.
+2. **Percorsi noti dei CMS istituzionali:**
+   - Controllare innanzitutto le rotte standard dei portali **OpenCity Italia / Comunweb** (es. `/Amministrazione/Documenti-e-dati/Statuto`, `/Amministrazione/Documenti-e-dati/Regolamenti`, `/Amministrazione-Trasparente/Disposizioni-generali/Atti-generali`) e dei portali **RIS / Gem2Go** (es. `/Verordnungen`, `/Statut`).
+3. **Esplorazione mirata dei link interni:**
+   - Se i percorsi noti non danno esito, esplorare dalla home page i link di navigazione pertinenti (*Amministrazione*, *Documenti e dati*, *Statuto*, *Regolamenti*, *Amministrazione Trasparente*, *Atti generali*) fino a una profondità massima configurabile (es. 3 livelli), rispettando `delay_between_requests_sec`.
+4. **Individuazione dei documenti target:**
+   - **Statuto:** cercare la pagina scheda o il link diretto relativo allo *Statuto Comunale* vigente (escludendo bozze o avvisi di avvio procedimento).
+   - **Regolamenti:** nella sezione regolamenti o atti generali, filtrare tutti i documenti il cui titolo o descrizione contenga parole chiave legate ai referendum o alla partecipazione popolare (`referendum`, `partecipazione`, `istituti di partecipazione`, `consultazione popolare`, `iniziativa popolare`, e relativi equivalenti tedeschi `Volksbefragung`, `Volksabstimmung`, `Bürgerbeteiligung`).
+5. **Estrazione metadati dalla pagina scheda:**
+   - Prima di scaricare il PDF, analizzare l'HTML della pagina descrittiva per estrarre eventuali date di ultima modifica, date di pubblicazione o estremi di approvazione consigliare.
+
+## Flusso operativo
+
+```mermaid
+flowchart TD
+    Start([Avvio scraper]) --> Load[Legge config/settings.yaml e config/comuni.csv]
+    Load --> CheckCol{Colonna url_sito_ufficiale<br/>presente?}
+    CheckCol -- No --> ErrCol[Segnala di eseguire prima url_finder ed esce]
+    CheckCol -- Sì --> Loop{Per ogni comune}
+
+    Loop --> LangCheck[Verifica versione italiana del sito]
+    LangCheck --> Nav[Esplora percorsi CMS noti e link istituzionali]
+    Nav --> FindDocs[Cerca scheda/PDF Statuto e Regolamenti referendum]
+
+    FindDocs --> Found{Documenti trovati?}
+    Found -- No --> HandleErr[Gestione documento mancante / errore]
+    Found -- Sì --> ParseMeta[Estrae metadati da pagina scheda HTML]
+
+    ParseMeta --> DryCheck{Opzione -d attiva?}
+    DryCheck -- Sì --> PrintDry[Stampa documenti e metadati individuati] --> Loop
+    DryCheck -- No --> Download[Scarica PDF in data/downloads/slug/]
+
+    Download --> LangPDF[Verifica lingua / bilinguismo nel PDF]
+    LangPDF --> WriteMeta[Scrive Statuto.meta.json e Regolamento.meta.json]
+    WriteMeta --> Loop
+
+    HandleErr --> ContFlag{Opzione -c attiva?}
+    ContFlag -- No --> Abort[Mostra errore leggibile ed esce]
+    ContFlag -- Sì --> LogErr[Scrive in data/reports/scraper_error.log] --> Loop
+
+    Loop -- Fine lista --> Summary[Genera data/reports/scraper_summary.json] --> End([Fine])
+```
