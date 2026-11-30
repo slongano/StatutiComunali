@@ -79,5 +79,10 @@ flowchart TD
     ContFlag -- No --> Abort[Mostra errore leggibile ed esce]
     ContFlag -- Sì --> LogErr[Scrive in data/reports/scraper_error.log] --> Loop
 
-    Loop -- Fine lista --> Summary[Genera data/reports/scraper_summary.json] --> End([Fine])
+    Loop -- Fine lista --> Summary[Genera scraper_summary.json e scraper_report.md] --> End([Fine])
 ```
+
+## Report Umanamente Leggibile (`data/reports/scraper_report.md`)
+Al termine dell'esecuzione (quando non è attivo `-d`), lo scraper genera automaticamente anche un report in formato Markdown (`data/reports/scraper_report.md`) pensato per la lettura umana, contenente:
+- **Riepilogo statistico:** totale comuni analizzati, numero di statuti trovati, numero di regolamenti referendum trovati, numero di comuni con anomalie/errori.
+- **Tabella riepilogativa per comune:** Comunità di Valle, Comune, esito Statuto (`✅`/`❌` con data ultima modifica se disponibile), esito Regolamento Referendum (`✅`/`❌` con titolo), e link cliccabile alla pagina web o al PDF locale.
