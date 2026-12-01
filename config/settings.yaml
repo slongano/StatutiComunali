@@ -21,7 +21,7 @@ http:
 
 scraper:
   max_document_link_depth: 2
-  max_pdf_pages_for_language_check: 3
+  max_pdf_pages_for_language_check: 10
   max_filename_length: 100
   language_codes:
     italian:
@@ -57,6 +57,12 @@ scraper:
       context: "regolamenti"
     - path: "/Statut"
       context: "statuto"
+    - path: "/Amministrazione/Documenti-e-dati/Documenti-funzionamento-interno/Statuto-Stemma-e-Gonfalone"
+      context: "statuto"
+      host: "www.comune.primierosanmartinodicastrozza.tn.it"
+    - path: "/Amministrazione/Documenti-e-dati/Documenti-funzionamento-interno/Statuto-comunale"
+      context: "statuto"
+      host: "www.comune.samone.tn.it"
   internal_search_queries:
     statuto:
       - "statuto {comune}"
@@ -81,6 +87,10 @@ scraper:
     - "avvio del procedimento"
     - "procedimento di approvazione"
     - "proposta di statuto"
+    - "vigili del fuoco"
+    - "vv ff"
+    - "vvf"
+    - "consorzio dei comuni"
   referendum_keywords:
     - "referendum"
     - "partecipazione"
@@ -91,6 +101,11 @@ scraper:
     - "volksabstimmung"
     - "bürgerbeteiligung"
     - "buergerbeteiligung"
+  regulation_excluded_keywords:
+    - "domanda di partecipazione"
+    - "selezione pubblica"
+    - "concorso"
+    - "bando di concorso"
   regulation_document_keywords:
     - "regolamento"
     - "verordnung"

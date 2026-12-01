@@ -33,7 +33,15 @@ from src.scraper.storage import save_document
 _SCRAPER_SETTINGS = {
     "document_extensions": [".pdf", ".p7m"],
     "statute_keywords": ["statuto comunale", "statuto", "gemeindesatzung"],
-    "statute_excluded_keywords": ["bozza", "entwurf", "avvio del procedimento"],
+    "statute_excluded_keywords": [
+        "bozza",
+        "entwurf",
+        "avvio del procedimento",
+        "vigili del fuoco",
+        "vv ff",
+        "vvf",
+        "consorzio dei comuni",
+    ],
     "referendum_keywords": [
         "referendum",
         "partecipazione",
@@ -41,6 +49,12 @@ _SCRAPER_SETTINGS = {
         "volksbefragung",
         "volksabstimmung",
         "buergerbeteiligung",
+    ],
+    "regulation_excluded_keywords": [
+        "domanda di partecipazione",
+        "selezione pubblica",
+        "concorso",
+        "bando di concorso",
     ],
     "regulation_document_keywords": [
         "regolamento",
@@ -126,6 +140,43 @@ def test_extract_document_candidates_finds_statute_and_referendum_regulation() -
     assert (
         documents[0].file_url == "https://comune.example.it/files/statuto-vigente.pdf"
     )
+
+
+def test_extract_document_candidates_rejects_non_target_participation_documents() -> None:
+    html = """
+    <html><body>
+      <a href="/files/domanda.pdf">
+        Domanda partecipazione selezione pubblica assistente tecnico
+      </a>
+      <a href="/files/domanda-amministrativo.pdf">
+        Domanda partecipazione selezione pubblica assistente amministrativo contabile
+      </a>
+      <a href="/files/assistenza.pdf">
+        Regolamento interventi e compartecipazione spese
+      </a>
+      <a href="/files/partecipazione.pdf">
+        Regolamento per la partecipazione dei cittadini
+      </a>
+      <a href="/files/vigili.pdf">
+        Statuto del Corpo dei Vigili del Fuoco Volontari
+      </a>
+      <a href="/files/vigili-abbreviated.pdf">
+        Statuto Corpo dei VV.FF. Volontari
+      </a>
+    </body></html>
+    """
+
+    documents = extract_document_candidates(
+        html,
+        "https://comune.example.it/atti",
+        _SCRAPER_SETTINGS,
+    )
+
+    assert [
+        (item.tipo_documento, item.titolo_ufficiale) for item in documents
+    ] == [
+        ("regolamento", "Regolamento per la partecipazione dei cittadini"),
+    ]
 
 
 def test_extract_page_metadata_reads_modification_date_and_approval_details() -> None:
@@ -253,6 +304,135 @@ def test_pdf_language_check_reports_bilingual_and_german_only(
     language, anomaly = detect_pdf_language(content, _SCRAPER_SETTINGS)
     assert language == "de"
     assert anomaly is not None
+    monkeypatch.setattr(
+        "src.scraper.pdf_utils.PdfReader",
+        lambda stream, strict=False: SimpleNamespace(pages=[FakePage("")]),
+    )
+    assert detect_pdf_language(content, _SCRAPER_SETTINGS) == ("it", None)
+
+
+def test_pdf_language_check_scans_more_than_three_pages(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    class FakePage:
+        def __init__(self, text: str) -> None:
+            self._text = text
+
+        def extract_text(self) -> str:
+            return self._text
+
+    pages = [FakePage("") for _ in range(4)]
+    pages[3] = FakePage("Articolo 1")
+    monkeypatch.setattr(
+        "src.scraper.pdf_utils.PdfReader",
+        lambda stream, strict=False: SimpleNamespace(pages=pages),
+    )
+
+    assert detect_pdf_language(
+        b"%PDF-1.4\n%%EOF",
+        load_settings()["scraper"],
+    ) == ("it", None)
+
+
+@pytest.mark.parametrize(
+    ("host", "path", "file_name"),
+    [
+        (
+            "www.comune.primierosanmartinodicastrozza.tn.it",
+            (
+                "/Amministrazione/Documenti-e-dati/Documenti-funzionamento-interno/"
+                "Statuto-Stemma-e-Gonfalone"
+            ),
+            "14+dd+28.03.2022+Statuto.pdf",
+        ),
+        (
+            "www.comune.samone.tn.it",
+            (
+                "/Amministrazione/Documenti-e-dati/Documenti-funzionamento-interno/"
+                "Statuto-comunale"
+            ),
+            "Statuto_comunale_SAMONE.pdf",
+        ),
+    ],
+)
+def test_navigator_uses_host_specific_statute_routes(
+    host: str,
+    path: str,
+    file_name: str,
+) -> None:
+    home_url = f"https://{host}/"
+    statute_page = f"https://{host}{path}"
+    page_html = (
+        f'<html><body><h1>Statuto comunale</h1><a href="/files/{file_name}">'
+        "Statuto comunale</a></body></html>"
+    )
+    responses = {
+        home_url: SimpleNamespace(
+            status_code=200,
+            url=home_url,
+            content=b"<html><body>Comune</body></html>",
+            text="<html><body>Comune</body></html>",
+            headers={"Content-Type": "text/html"},
+        ),
+        statute_page: SimpleNamespace(
+            status_code=200,
+            url=statute_page,
+            content=page_html.encode(),
+            text=page_html,
+            headers={"Content-Type": "text/html"},
+        ),
+    }
+    client = Mock()
+    client.get.side_effect = lambda url: responses.get(
+        url,
+        SimpleNamespace(status_code=404, url=url, content=b"", text="", headers={}),
+    )
+    settings = load_settings()
+    settings["scraper"]["known_paths"] = [
+        route
+        for route in settings["scraper"]["known_paths"]
+        if route.get("host") == host
+    ]
+    community = Community(
+        codice_istat="22246",
+        comune="Comune",
+        comunita_di_valle="Valle",
+        url_sito_ufficiale=home_url,
+        slug="comune",
+    )
+
+    documents = SiteNavigator(settings, client).find_documents(community)
+
+    assert len(documents) == 1
+    assert documents[0].tipo_documento == "statuto"
+    assert documents[0].file_url == f"https://{host}/files/{file_name}"
+    assert statute_page in [call.args[0] for call in client.get.call_args_list]
+
+
+def test_navigator_returns_only_the_best_matching_statute() -> None:
+    home_url = "https://comune.example.it/"
+    home_html = """
+    <html><body>
+      <a href="/files/vigili.pdf">Statuto del Corpo dei Vigili del Fuoco</a>
+      <a href="/files/older.pdf">Statuto</a>
+      <a href="/files/current.pdf">Statuto comunale vigente</a>
+    </body></html>
+    """
+    client = Mock()
+    client.get.return_value = SimpleNamespace(
+        status_code=200,
+        url=home_url,
+        content=home_html.encode(),
+        text=home_html,
+        headers={"Content-Type": "text/html"},
+    )
+    settings = load_settings()
+    settings["scraper"]["known_paths"] = []
+
+    documents = SiteNavigator(settings, client).find_documents(_community())
+
+    assert len(documents) == 1
+    assert documents[0].titolo_ufficiale == "Statuto comunale vigente"
 
 
 def test_navigator_follows_document_links_to_pdf_endpoints() -> None:

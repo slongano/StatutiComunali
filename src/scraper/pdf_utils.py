@@ -61,7 +61,7 @@ def classify_language(
         )
     if has_italian:
         return "it", None
-    return "it", "Lingua non determinabile dal testo iniziale del PDF."
+    return "it", None
 
 
 def _extract_pdf_payload(content: bytes) -> bytes:

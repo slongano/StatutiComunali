@@ -1,6 +1,7 @@
 """Navigazione dei portali e individuazione delle schede documentali."""
 
 import logging
+import re
 from collections import deque
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
@@ -135,6 +136,9 @@ class SiteNavigator:
         search_forms: dict[tuple[str, str], _InternalSearchForm] = {}
         for route in self._scraper.get("known_paths", []):
             if not isinstance(route, Mapping):
+                continue
+            route_host = str(route.get("host", "")).casefold()
+            if route_host and route_host != (home_host or "").casefold():
                 continue
             path = str(route.get("path", "")).strip()
             if not path:
@@ -285,7 +289,27 @@ class SiteNavigator:
                 documents,
             )
 
-        return list(documents.values())
+        candidates = list(documents.values())
+        statutes = [
+            candidate
+            for candidate in candidates
+            if candidate.tipo_documento == "statuto"
+        ]
+        if len(statutes) > 1:
+            selected_statute = max(
+                statutes,
+                key=lambda candidate: _statute_candidate_score(
+                    candidate,
+                    community,
+                ),
+            )
+            candidates = [
+                candidate
+                for candidate in candidates
+                if candidate.tipo_documento != "statuto"
+            ]
+            candidates.insert(0, selected_statute)
+        return candidates
 
     def _search_missing_documents(
         self,
@@ -455,21 +479,17 @@ def _classify_document(
     scraper_settings: Mapping[str, Any],
 ) -> DocumentKind | None:
     """Classifica un titolo come statuto o regolamento di interesse."""
-    normalized = fold_text(text)
-    statute_keywords = [
-        fold_text(str(keyword))
-        for keyword in scraper_settings.get("statute_keywords", [])
-    ]
-    if any(keyword and keyword in normalized for keyword in statute_keywords):
-        if _is_excluded_statute(normalized, scraper_settings):
+    if _contains_any_keyword(text, scraper_settings.get("statute_keywords", [])):
+        if _is_excluded_statute(text, scraper_settings):
             return None
         return "statuto"
 
-    referendum_keywords = [
-        fold_text(str(keyword))
-        for keyword in scraper_settings.get("referendum_keywords", [])
-    ]
-    if any(keyword and keyword in normalized for keyword in referendum_keywords):
+    if _contains_any_keyword(
+        text,
+        scraper_settings.get("regulation_excluded_keywords", []),
+    ):
+        return None
+    if _contains_any_keyword(text, scraper_settings.get("referendum_keywords", [])):
         return "regolamento"
     return None
 
@@ -490,10 +510,9 @@ def _is_regulation_document(
     scraper_settings: Mapping[str, Any],
 ) -> bool:
     """Verifica se il testo identifica esplicitamente un atto regolamentare."""
-    normalized = fold_text(text)
-    return any(
-        fold_text(str(keyword)) in normalized
-        for keyword in scraper_settings["regulation_document_keywords"]
+    return _contains_any_keyword(
+        text,
+        scraper_settings["regulation_document_keywords"],
     )
 
 
@@ -502,11 +521,45 @@ def _is_excluded_statute(
     scraper_settings: Mapping[str, Any],
 ) -> bool:
     """Esclude bozze e procedimenti nei titoli di statuti."""
-    normalized = fold_text(text)
-    return any(
-        fold_text(str(keyword)) in normalized
-        for keyword in scraper_settings.get("statute_excluded_keywords", [])
+    return _contains_any_keyword(
+        text,
+        scraper_settings.get("statute_excluded_keywords", []),
     )
+
+
+def _contains_any_keyword(text: str, keywords: Iterable[Any]) -> bool:
+    """Confronta parole e frasi intere evitando corrispondenze parziali."""
+    normalized_text = _normalize_search_text(text)
+    padded_text = f" {normalized_text} "
+    return any(
+        normalized_keyword
+        and f" {normalized_keyword} " in padded_text
+        for normalized_keyword in (
+            _normalize_search_text(str(keyword)) for keyword in keywords
+        )
+    )
+
+
+def _normalize_search_text(text: str) -> str:
+    """Normalizza accenti e separatori per confrontare termini completi."""
+    return " ".join(re.sub(r"[\W_]+", " ", fold_text(text)).split())
+
+
+def _statute_candidate_score(
+    candidate: DocumentCandidate,
+    community: Community,
+) -> int:
+    """Privilegia lo statuto comunale esplicito rispetto ad altri statuti."""
+    title = _normalize_search_text(candidate.titolo_ufficiale)
+    score = 0
+    if "statuto comunale" in title:
+        score += 100
+    if "vigente" in title:
+        score += 20
+    community_name = _normalize_search_text(community.comune)
+    if community_name and f" {community_name} " in f" {title} ":
+        score += 10
+    return score
 
 
 def _nearby_description(anchor: Any) -> str:

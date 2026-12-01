@@ -39,9 +39,10 @@ data/downloads/<slug>/
 ## Strategia di Navigazione e Ricerca Documenti
 1. **Gestione multilingua (Comuni bilingui / Alto Adige):**
    - Verificare se il portale offre una versione italiana (es. selettore lingua `ITA` o percorso `/it/`) e navigare prioritariamente quella.
-   - Se un documento è disponibile solo con titolo in tedesco (es. *Gemeindesatzung*, *Verordnung über die Volksbefragung*), scaricarlo e verificare tramite estrazione del testo iniziale del PDF se il documento è bilingue (italiano/tedesco); in caso contrario segnalare l'anomalia nei metadati e nei log.
+   - Se un documento è disponibile solo con titolo in tedesco (es. *Gemeindesatzung*, *Verordnung über die Volksbefragung*), scaricarlo e verificare tramite estrazione del testo delle prime 10 pagine se il documento è bilingue (italiano/tedesco).
+   - Segnalare nei metadati e nei log solo i documenti rilevati come esclusivamente tedeschi. Se il PDF non contiene testo estraibile sufficiente (ad esempio per copertine, loghi o pagine immagine), non trattare l'assenza di indicatori come anomalia: mantenere `lingua_rilevata: "it"` senza warning.
 2. **Percorsi noti dei CMS istituzionali:**
-   - Controllare innanzitutto le rotte standard dei portali **OpenCity Italia / Comunweb** (es. `/Amministrazione/Documenti-e-dati/Statuto`, `/Amministrazione/Documenti-e-dati/Regolamenti`, `/Amministrazione-Trasparente/Disposizioni-generali/Atti-generali`) e dei portali **RIS / Gem2Go** (es. `/Verordnungen`, `/Statut`).
+   - Controllare innanzitutto le rotte standard dei portali **OpenCity Italia / Comunweb** (es. `/Amministrazione/Documenti-e-dati/Statuto`, `/Amministrazione/Documenti-e-dati/Regolamenti`, `/Amministrazione-Trasparente/Disposizioni-generali/Atti-generali`) e dei portali **RIS / Gem2Go** (es. `/Verordnungen`, `/Statut`). Le rotte speciali possono essere associate a uno specifico host in `settings.yaml`.
 3. **Esplorazione mirata dei link interni:**
    - Dalle rotte note, seguire solo collegamenti diretti a schede o file che identificano chiaramente uno Statuto o un regolamento target, fino alla profondità `max_document_link_depth` (2 livelli per impostazione predefinita).
    - Non attraversare menu o sezioni generiche, inclusi l'albero di **Amministrazione Trasparente** e le sottosezioni di bandi e appalti. La rotta specifica `Disposizioni-generali/Atti-generali` resta controllata come percorso noto.
@@ -49,8 +50,8 @@ data/downloads/<slug>/
    - Se dopo i percorsi noti e gli eventuali collegamenti diretti manca ancora uno dei documenti, usare i form GET di ricerca interni presenti nelle pagine visitate e inviare le query configurate in `internal_search_queries`; non sostituire la ricerca con la scansione dei menu.
    - Aprire solo i risultati interni al dominio ufficiale che corrispondono al tipo di documento cercato e limitare il numero di pagine di risultato con `internal_search_max_results`.
 5. **Individuazione dei documenti target:**
-   - **Statuto:** cercare la pagina scheda o il link diretto relativo allo *Statuto Comunale* vigente (escludendo bozze o avvisi di avvio procedimento).
-   - **Regolamenti:** nella sezione regolamenti o atti generali, filtrare tutti i documenti il cui titolo o descrizione contenga parole chiave legate ai referendum o alla partecipazione popolare (`referendum`, `partecipazione`, `istituti di partecipazione`, `consultazione popolare`, `iniziativa popolare`, e relativi equivalenti tedeschi `Volksbefragung`, `Volksabstimmung`, `Bürgerbeteiligung`).
+   - **Statuto:** cercare la pagina scheda o il link diretto relativo allo *Statuto Comunale* vigente (escludendo bozze, avvisi di avvio procedimento e statuti di enti distinti, come i corpi dei Vigili del Fuoco). Se sono trovati più candidati, selezionare quello dal titolo più specifico e salvare un solo statuto comunale.
+   - **Regolamenti:** nella sezione regolamenti o atti generali, filtrare i documenti il cui titolo o descrizione contiene parole intere legate ai referendum o alla partecipazione popolare (`referendum`, `partecipazione`, `istituti di partecipazione`, `consultazione popolare`, `iniziativa popolare`, e relativi equivalenti tedeschi `Volksbefragung`, `Volksabstimmung`, `Bürgerbeteiligung`). Non considerare termini incorporati in altre parole (es. `compartecipazione`) né domande o documenti relativi a concorsi e selezioni pubbliche.
 6. **Estrazione metadati dalla pagina scheda:**
    - Prima di scaricare il PDF, analizzare l'HTML della pagina descrittiva per estrarre eventuali date di ultima modifica, date di pubblicazione o estremi di approvazione consigliare.
 
