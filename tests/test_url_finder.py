@@ -33,6 +33,7 @@ def _settings(csv_path: Path, reports_path: Path) -> dict[str, object]:
             "search_max_results": 10,
             "preferred_search_domain_suffixes": [".tn.it", ".bz.it", ".it"],
             "domains": _DOMAIN_TEMPLATES,
+            "strict_municipality_names": ["Pieve di Bono-Prezzo"],
         },
         "http": {
             "request_timeout_sec": 1,
@@ -87,6 +88,7 @@ def test_hyphenated_name_tries_full_slug_before_shortened_tn_slug() -> None:
             [
                 "castellomolinadifiemme",
                 "castello",
+                "castello-molinadifiemme",
                 "castello-molina-di-fiemme",
                 "castellomolinadi",
                 "castellomolina",
@@ -167,6 +169,52 @@ def test_url_finder_retries_shortened_slug_after_full_candidate_fails(
     assert result == f"https://{attempted_slugs[-1]}.example.it"
 
 
+def test_url_finder_replaces_invalid_existing_pieve_url_with_hyphenated_domain(
+    tmp_path: Path,
+) -> None:
+    invalid_url = "https://www.comune.pievedibono.tn.it/"
+    expected_url = "https://www.comune.pievedibono-prezzo.tn.it"
+    session = Mock(spec=requests.Session)
+
+    def get_response(url: str, **kwargs: object) -> Mock:
+        if url == expected_url:
+            return Mock(
+                status_code=200,
+                url=expected_url,
+                text=(
+                    "<html><title>Comune di Pieve di Bono-Prezzo</title>"
+                    "<body>Amministrazione Trasparente</body></html>"
+                ),
+            )
+        if url in {invalid_url, "https://www.comune.pievedibono.tn.it"}:
+            return Mock(
+                status_code=200,
+                url=url,
+                text=(
+                    "<html><title>Comune di Pieve di Bono</title>"
+                    "<body>Amministrazione Trasparente</body></html>"
+                ),
+            )
+        return Mock(status_code=404, url=url, text="")
+
+    session.get.side_effect = get_response
+    finder = URLFinder(
+        _settings(tmp_path / "comuni.csv", tmp_path / "reports"),
+        session,
+    )
+
+    result = finder.resolve("Pieve di Bono-Prezzo", invalid_url)
+
+    requested_urls = [call.args[0] for call in session.get.call_args_list]
+    assert requested_urls[:4] == [
+        invalid_url,
+        "https://www.comune.pievedibonoprezzo.tn.it",
+        "https://www.comune.pievedibono.tn.it",
+        expected_url,
+    ]
+    assert result == expected_url
+
+
 def test_read_communities_reports_missing_required_columns(tmp_path: Path) -> None:
     csv_path = tmp_path / "comuni.csv"
     csv_path.write_text("codice_istat,comune\n1,Comune\n", encoding="utf-8")
@@ -242,6 +290,45 @@ def test_validate_url_rejects_non_200_and_irrelevant_html() -> None:
         validate_url(
             "https://example.it", "Predazzo", session, 5, "test-agent", ["http", "https"]
         )
+
+
+def test_validate_url_can_require_full_compound_municipality_name() -> None:
+    session = Mock(spec=requests.Session)
+    session.get.return_value = Mock(
+        status_code=200,
+        url="https://www.comune.pievedibono.tn.it/",
+        text=(
+            "<html><title>Comune di Pieve di Bono</title>"
+            "<body>Amministrazione Trasparente. Il Comune di Pieve di Bono "
+            "si è fuso nel Comune di Pieve di Bono-Prezzo.</body></html>"
+        ),
+    )
+
+    with pytest.raises(URLValidationError, match="non contiene"):
+        validate_url(
+            "https://www.comune.pievedibono.tn.it/",
+            "Pieve di Bono-Prezzo",
+            session,
+            timeout=5,
+            user_agent="test-agent",
+            allowed_schemes=["http", "https"],
+            require_full_name=True,
+        )
+
+    session.get.return_value.text = (
+        "<html><title>Comune di Pieve di Bono-Prezzo</title>"
+        "<body>Amministrazione Trasparente</body></html>"
+    )
+    session.get.return_value.url = "https://www.comune.pievedibono-prezzo.tn.it/"
+    assert validate_url(
+        "https://www.comune.pievedibono-prezzo.tn.it/",
+        "Pieve di Bono-Prezzo",
+        session,
+        timeout=5,
+        user_agent="test-agent",
+        allowed_schemes=["http", "https"],
+        require_full_name=True,
+    ) == "https://www.comune.pievedibono-prezzo.tn.it/"
 
 
 def test_validate_url_rejects_malformed_url_without_request() -> None:

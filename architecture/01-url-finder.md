@@ -13,14 +13,15 @@ Verificare la validità strutturale del file dei comuni (`config/comuni.csv`), c
   - Se una riga ha campi obbligatori vuoti o malformati, il programma si ferma indicando il numero di riga e il comune coinvolto.
 - **Quarta colonna:** `url_sito_ufficiale`.
   - Se non esiste, viene aggiunta all'intestazione e popolata per tutti i comuni.
-  - Se esiste, per ogni riga con URL già presente viene verificata raggiungibilità e pertinenza; per le righe con cella vuota viene avviata la ricerca.
+  - Se esiste, per ogni riga con URL già presente viene verificata raggiungibilità e pertinenza. Se non è valido, lo scraper prova i domini candidati e la ricerca web per sostituirlo; per le righe con cella vuota avvia direttamente la ricerca.
 
 ## Strategia di Ricerca e Normalizzazione Slug
 1. **Estrazione del nome canonico:**
    - Per comuni bilingui separati da `-` (es. `Campitello di Fassa-Ciampedel`, `Fierozzo-Vlarötz`, `Ora-Auer`), estrarre la parte in italiano (normalmente la prima) per i domini `.it`/`.tn.it`, mantenendo eventuali alias nelle altre lingue ufficiali (tedesco/ladino) per i domini `.bz.it` (es. `gemeinde.auer.bz.it`) e per la validazione del contenuto.
 2. **Normalizzazione (`<slug>`):**
    - Convertire in minuscolo, rimuovere accenti (es. `è` -> `e`, `ò` -> `o`), eliminare completamente spazi, apostrofi e trattini (es. `Sant'Orsola Terme` -> `santorsolaterme`, `Campitello di Fassa` -> `campitellodifassa`).
-   - Per un nome che contiene `-`, provare prima lo slug dell'intero nome normalizzato. Se il candidato `.tn.it` non supera la validazione, riprovare con lo slug della parte prima del primo trattino, mantenendo lo stesso controllo del contenuto. Il trattino da solo non determina quale tentativo avrà successo.
+   - Per un nome che contiene `-`, provare prima lo slug dell'intero nome normalizzato, poi quello della parte prima del primo trattino e una variante che preserva il trattino originale eliminando gli spazi (es. `Pieve di Bono-Prezzo` -> `pievedibono-prezzo`). Ogni variante deve superare la validazione del contenuto; il trattino da solo non determina quale tentativo avrà successo.
+   - Per i nomi composti non bilingui che potrebbero coincidere con il nome di un comune soppresso, `url_finder.strict_municipality_names` richiede che il titolo o l'intestazione principale della pagina contenga il nome completo, evitando che un riferimento storico nel testo convalidi il sito di un altro comune.
    - Se non si trova il sito con lo slug completo, provare anche slug progressivamente abbreviati rimuovendo una parola finale alla volta (es. `Pergine Valsugana`: `perginevalsugana`, poi `pergine`). Ogni variante deve superare la validazione del contenuto.
    - Includere inoltre, come varianti successive, lo slug con le parole separate da trattini e, per i nomi senza trattino, lo slug dell'ultimo componente (es. `Castello Tesino`: `castello-tesino`; `Altopiano della Vigolana`: `vigolana`). Anche queste varianti devono superare la validazione del contenuto.
 3. **Ordine dei tentativi diretti (prima della ricerca web):**

@@ -9,7 +9,7 @@ from urllib.parse import unquote, urlsplit
 
 from src.scraper.http_client import HttpClient
 from src.scraper.models import DocumentCandidate
-from src.scraper.pdf_utils import detect_pdf_language
+from src.scraper.pdf_utils import detect_pdf_language, validate_pdfa
 
 
 class DownloadError(RuntimeError):
@@ -26,6 +26,9 @@ class DownloadedDocument:
     lingua_rilevata: str
     hash_sha256: str
     anomalia_lingua: str | None
+    validazione_pdfa: str
+    anomalia_pdfa: str | None
+    anomalia_formato: str | None
 
 
 def download_document(
@@ -33,7 +36,7 @@ def download_document(
     client: HttpClient,
     scraper_settings: Mapping[str, Any],
 ) -> DownloadedDocument:
-    """Scarica un PDF, ne verifica la leggibilità e ne calcola l'hash."""
+    """Scarica il documento originale e ne verifica formato, lingua e PDF/A."""
     response = client.get(candidate.file_url)
     if int(response.status_code) >= 400:
         raise DownloadError(
@@ -43,20 +46,34 @@ def download_document(
     if not content:
         raise DownloadError(f"Il documento è vuoto: {candidate.file_url}")
 
-    language, anomaly = detect_pdf_language(content, scraper_settings)
     final_url = str(response.url or candidate.file_url)
     extension = _output_extension(
         final_url,
         response.headers,
         scraper_settings,
     )
+    if extension in {".doc", ".docx"}:
+        language, language_anomaly = "it", None
+        pdfa_status = "non_applicabile"
+        pdfa_anomaly = None
+        format_anomaly = (
+            f"Documento non PDF ({extension}): impossibile verificarne la "
+            "conformità PDF/A."
+        )
+    else:
+        language, language_anomaly = detect_pdf_language(content, scraper_settings)
+        pdfa_status, pdfa_anomaly = validate_pdfa(content, scraper_settings)
+        format_anomaly = None
     return DownloadedDocument(
         content=content,
         file_url=final_url,
         file_extension=extension,
         lingua_rilevata=language,
         hash_sha256=hashlib.sha256(content).hexdigest(),
-        anomalia_lingua=anomaly,
+        anomalia_lingua=language_anomaly,
+        validazione_pdfa=pdfa_status,
+        anomalia_pdfa=pdfa_anomaly,
+        anomalia_formato=format_anomaly,
     )
 
 
@@ -74,6 +91,23 @@ def _output_extension(
     )
     original_name = unquote(filename_match.group(1)).strip() if filename_match else ""
     url_path = urlsplit(url).path.casefold()
-    if url_path.endswith(".p7m") or original_name.casefold().endswith(".p7m"):
+    original_path = original_name.casefold()
+    content_type = str(headers.get("Content-Type", "")).split(";", maxsplit=1)[
+        0
+    ].strip().casefold()
+    if url_path.endswith(".p7m") or original_path.endswith(".p7m"):
         return str(settings["signed_pdf_extension"])
+    if (
+        url_path.endswith(".docx")
+        or original_path.endswith(".docx")
+        or content_type
+        == "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+    ):
+        return ".docx"
+    if (
+        url_path.endswith(".doc")
+        or original_path.endswith(".doc")
+        or content_type == "application/msword"
+    ):
+        return ".doc"
     return str(settings["pdf_extension"])

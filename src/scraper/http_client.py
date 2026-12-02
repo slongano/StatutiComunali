@@ -28,6 +28,42 @@ class HttpClient:
 
     def get(self, url: str) -> requests.Response:
         """Esegue una GET dopo aver verificato lo schema dell'URL."""
+        self._validate_url(url)
+        self._wait_before_request()
+        return self._session.get(
+            url,
+            headers={"User-Agent": str(self._settings.get("user_agent", ""))},
+            timeout=float(self._settings.get("request_timeout_sec", 20)),
+            allow_redirects=True,
+        )
+
+    def post(
+        self,
+        url: str,
+        data: Mapping[str, str],
+        *,
+        multipart: bool = False,
+    ) -> requests.Response:
+        """Esegue una POST dopo aver verificato lo schema dell'URL."""
+        self._validate_url(url)
+        self._wait_before_request()
+        request_data: dict[str, Any] = {
+            "headers": {"User-Agent": str(self._settings.get("user_agent", ""))},
+            "timeout": float(self._settings.get("request_timeout_sec", 20)),
+            "allow_redirects": True,
+        }
+        if multipart:
+            request_data["files"] = [
+                (name, (None, value)) for name, value in data.items()
+            ]
+        else:
+            request_data["data"] = data
+        return self._session.post(
+            url,
+            **request_data,
+        )
+
+    def _validate_url(self, url: str) -> None:
         try:
             parsed_url = urlsplit(url)
         except ValueError as error:
@@ -36,6 +72,7 @@ class HttpClient:
         if parsed_url.scheme not in allowed_schemes or not parsed_url.netloc:
             raise ScraperHTTPError(f"Schema o host URL non consentito: {url}")
 
+    def _wait_before_request(self) -> None:
         delay = float(self._settings.get("delay_between_requests_sec", 0))
         if self._last_request_at is not None and delay > 0:
             elapsed = time.monotonic() - self._last_request_at
@@ -43,13 +80,6 @@ class HttpClient:
                 time.sleep(delay - elapsed)
 
         self._last_request_at = time.monotonic()
-        response = self._session.get(
-            url,
-            headers={"User-Agent": str(self._settings.get("user_agent", ""))},
-            timeout=float(self._settings.get("request_timeout_sec", 20)),
-            allow_redirects=True,
-        )
-        return response
 
     def close(self) -> None:
         """Chiude la sessione se è stata creata dal client."""

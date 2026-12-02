@@ -14,6 +14,10 @@ source .venv/bin/activate
 pip install -e ".[dev]"
 ```
 
+Per verificare la conformità PDF/A installa [veraPDF](https://docs.verapdf.org/install/) e rendi il comando `verapdf` disponibile nel `PATH`. Se il validator non è disponibile o non restituisce un esito, lo scraper conserva comunque il documento e registra un warning di verifica non eseguita.
+
+Gli allegati `.doc` e `.docx` vengono conservati nel formato originale; lo scraper registra un warning perché non sono PDF e non possono essere verificati rispetto a PDF/A.
+
 ## Workflow con Agenti IA
 1. Aggiorna prima la specifica in `architecture/` se cambiano requisiti o flussi dati.
 2. Chiedi all'agente IA di implementare il codice facendo riferimento esplicito al file in `architecture/`.

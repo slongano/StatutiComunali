@@ -1,17 +1,139 @@
 """Validazione dei PDF e classificazione della lingua del documento."""
 
+import shutil
+import subprocess
+import tempfile
 from collections.abc import Mapping
 from io import BytesIO
-from typing import Any
+from pathlib import Path
+from typing import Any, Literal
+from xml.etree import ElementTree
 
 from pypdf import PdfReader
 from pypdf.errors import PdfReadError
 
 from src.scraper.text_utils import fold_text
 
+PDFAVerificationStatus = Literal["conforme", "non_conforme", "non_verificabile"]
+
 
 class PDFValidationError(ValueError):
     """Il contenuto scaricato non è un PDF leggibile."""
+
+
+def validate_pdfa(
+    content: bytes,
+    settings: Mapping[str, Any],
+) -> tuple[PDFAVerificationStatus, str | None]:
+    """Valida il PDF/A con veraPDF e restituisce lo stato e un eventuale warning."""
+    command = str(settings.get("pdfa_validator_command", "verapdf"))
+    executable = shutil.which(command)
+    if executable is None:
+        return (
+            "non_verificabile",
+            f"veraPDF non disponibile: comando '{command}' non trovato nel PATH.",
+        )
+
+    pdf_content = _extract_pdf_payload(content)
+    timeout = int(settings.get("pdfa_validation_timeout_sec", 60))
+    with tempfile.TemporaryDirectory(prefix="statuti-pdfa-") as temp_dir:
+        pdf_path = Path(temp_dir) / "document.pdf"
+        pdf_path.write_bytes(pdf_content)
+        try:
+            result = subprocess.run(
+                [
+                    executable,
+                    "--format",
+                    "xml",
+                    "--flavour",
+                    "0",
+                    "--loglevel",
+                    "0",
+                    str(pdf_path),
+                ],
+                check=False,
+                capture_output=True,
+                text=True,
+                timeout=timeout,
+            )
+        except subprocess.TimeoutExpired:
+            return (
+                "non_verificabile",
+                f"veraPDF ha superato il timeout di {timeout} secondi.",
+            )
+        except OSError as error:
+            return (
+                "non_verificabile",
+                f"Impossibile eseguire veraPDF: {error}",
+            )
+
+    try:
+        report = ElementTree.fromstring(result.stdout)
+    except ElementTree.ParseError:
+        detail = result.stderr.strip() or f"codice di uscita {result.returncode}"
+        return (
+            "non_verificabile",
+            f"veraPDF non ha prodotto un report interpretabile: {detail}",
+        )
+
+    validation_reports = [
+        element
+        for element in report.iter()
+        if element.tag.rsplit("}", maxsplit=1)[-1] == "validationReport"
+    ]
+    if not validation_reports:
+        return (
+            "non_verificabile",
+            "veraPDF non ha restituito un esito di conformità PDF/A.",
+        )
+
+    non_compliant_reports = [
+        validation_report
+        for validation_report in validation_reports
+        if validation_report.get("isCompliant") == "false"
+    ]
+    if not non_compliant_reports and all(
+        validation_report.get("isCompliant") == "true"
+        for validation_report in validation_reports
+    ):
+        return "conforme", None
+
+    if non_compliant_reports:
+        failures: list[str] = []
+        for validation_report in non_compliant_reports:
+            profile = validation_report.get("profileName", "profilo non specificato")
+            details = next(
+                (
+                    element
+                    for element in validation_report
+                    if element.tag.rsplit("}", maxsplit=1)[-1] == "details"
+                ),
+                None,
+            )
+            failed_rules = details.get("failedRules") if details is not None else None
+            rule_summary = (
+                f"; regole non superate: {failed_rules}"
+                if failed_rules is not None
+                else ""
+            )
+            failures.append(f"{profile}{rule_summary}")
+        return (
+            "non_conforme",
+            "PDF non conforme a PDF/A secondo veraPDF ("
+            + "; ".join(failures)
+            + ").",
+        )
+    profiles = ", ".join(
+        validation_report.get("profileName", "profilo non specificato")
+        for validation_report in validation_reports
+    )
+    return (
+        "non_verificabile",
+        (
+            "veraPDF non ha indicato se il documento è conforme ai profili: "
+            f"{profiles}."
+        ),
+    )
 
 
 def detect_pdf_language(

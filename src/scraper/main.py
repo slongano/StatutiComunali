@@ -8,9 +8,10 @@ from collections.abc import Mapping, Sequence
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
-from urllib.parse import urlsplit
+from urllib.parse import parse_qsl, unquote, urlsplit
 
 import requests
+from bs4 import BeautifulSoup
 
 from src.common.logging_config import configure_logging
 from src.common.settings import load_settings, resolve_project_path
@@ -22,7 +23,7 @@ from src.scraper.navigation import NavigationError, SiteNavigator
 from src.scraper.pdf_utils import PDFValidationError
 from src.scraper.reports import write_reports
 from src.scraper.storage import save_document
-from src.scraper.text_utils import safe_community_slug
+from src.scraper.text_utils import fold_text, safe_community_slug
 
 LOGGER = logging.getLogger(__name__)
 
@@ -211,9 +212,64 @@ def _process_community(
     result = CommunityResult(community=community)
     found_kinds = {candidate.tipo_documento for candidate in candidates}
 
+    discovery_warnings = scraper_settings.get("discovery_warnings", {})
+    if "statuto" in found_kinds and isinstance(discovery_warnings, Mapping):
+        discovery_warning = discovery_warnings.get(community.slug)
+        if discovery_warning:
+            anomaly = str(discovery_warning)
+            result.anomalies.append(anomaly)
+            LOGGER.warning(
+                "Comune %s (%s): %s",
+                community.comune,
+                community.codice_istat,
+                anomaly,
+            )
+
+    for candidate in candidates:
+        if candidate.tipo_documento == "statuto":
+            title = fold_text(candidate.titolo_ufficiale)
+            for keyword in scraper_settings.get("statute_warning_keywords", []):
+                normalized_keyword = fold_text(str(keyword))
+                if normalized_keyword and normalized_keyword in title:
+                    anomaly = (
+                        "Il titolo del documento segnala una proposta di modifica; "
+                        "verificare la vigenza dello statuto: "
+                        f"{candidate.pagina_scheda_url}"
+                    )
+                    result.anomalies.append(anomaly)
+                    LOGGER.warning(
+                        "Comune %s (%s): %s",
+                        community.comune,
+                        community.codice_istat,
+                        anomaly,
+                    )
+                    break
+        is_in_transparency_section = _is_in_transparency_acts_section(
+            candidate.pagina_scheda_url
+        )
+        if candidate.tipo_documento == "statuto" and not is_in_transparency_section:
+            page_html = navigator.get_page_html(candidate.pagina_scheda_url)
+            is_in_transparency_section = _is_in_transparency_acts_section(
+                candidate.pagina_scheda_url,
+                page_html,
+            )
+        if candidate.tipo_documento == "statuto" and not is_in_transparency_section:
+            anomaly = (
+                "Statuto comunale reperito fuori dalla sezione Amministrazione "
+                "Trasparente > Disposizioni generali > Atti generali: "
+                f"{candidate.pagina_scheda_url}"
+            )
+            result.anomalies.append(anomaly)
+            LOGGER.warning(
+                "Comune %s (%s): %s",
+                community.comune,
+                community.codice_istat,
+                anomaly,
+            )
+
     for candidate in candidates:
         try:
-            metadata, language_anomaly = _process_candidate(
+            metadata, anomalies = _process_candidate(
                 community,
                 candidate,
                 navigator,
@@ -235,13 +291,14 @@ def _process_community(
             continue
 
         result.documents.append(metadata)
-        if language_anomaly:
-            result.anomalies.append(f"{candidate.titolo_ufficiale}: {language_anomaly}")
+        for anomaly in anomalies:
+            result.anomalies.append(f"{candidate.titolo_ufficiale}: {anomaly}")
             LOGGER.warning(
-                "Anomalia lingua per %s, comune %s: %s",
-                candidate.titolo_ufficiale,
+                "Comune %s (%s), documento %s: %s",
                 community.comune,
-                language_anomaly,
+                community.codice_istat,
+                candidate.titolo_ufficiale,
+                anomaly,
             )
         if not dry_run:
             LOGGER.info(
@@ -271,7 +328,7 @@ def _process_candidate(
     *,
     dry_run: bool,
     force: bool,
-) -> tuple[dict[str, Any], str | None]:
+) -> tuple[dict[str, Any], list[str]]:
     """Estrae i metadati e, fuori dal dry-run, scarica un candidato."""
     page_metadata = extract_page_metadata(
         navigator.get_page_html(candidate.pagina_scheda_url)
@@ -289,7 +346,7 @@ def _process_candidate(
             candidate.tipo_documento,
             json.dumps(metadata, ensure_ascii=False),
         )
-        return metadata, None
+        return metadata, []
 
     downloaded = download_document(candidate, client, scraper_settings)
     metadata = build_document_metadata(
@@ -303,8 +360,17 @@ def _process_candidate(
     )
     metadata["file_url"] = downloaded.file_url
     metadata["estensione_file"] = downloaded.file_extension
+    metadata["validazione_pdfa"] = downloaded.validazione_pdfa
+    anomalies: list[str] = []
     if downloaded.anomalia_lingua:
         metadata["anomalia"] = downloaded.anomalia_lingua
+        anomalies.append(f"Anomalia lingua: {downloaded.anomalia_lingua}")
+    if downloaded.anomalia_formato:
+        anomalies.append(f"Anomalia formato: {downloaded.anomalia_formato}")
+    if downloaded.anomalia_pdfa:
+        anomalies.append(f"Anomalia PDF/A: {downloaded.anomalia_pdfa}")
+    if anomalies:
+        metadata["anomalie"] = anomalies
     saved_metadata = save_document(
         downloaded.content,
         metadata,
@@ -312,7 +378,7 @@ def _process_candidate(
         scraper_settings,
         force=force,
     )
-    return saved_metadata, downloaded.anomalia_lingua
+    return saved_metadata, anomalies
 
 
 def _select_community(
@@ -337,6 +403,47 @@ def _select_community(
         )
         raise ScraperError(f"Il valore '{value}' è ambiguo: {names}.")
     return matches
+
+
+def _is_in_transparency_acts_section(
+    page_url: str,
+    page_html: str = "",
+) -> bool:
+    """Verifica che la scheda sia nella sezione Atti generali di Trasparenza."""
+    path_segments = tuple(
+        unquote(segment).casefold()
+        for segment in urlsplit(page_url).path.split("/")
+        if segment
+    )
+    expected_segments = (
+        "amministrazione-trasparente",
+        "disposizioni-generali",
+        "atti-generali",
+    )
+    if any(
+        path_segments[index : index + len(expected_segments)] == expected_segments
+        for index in range(len(path_segments) - len(expected_segments) + 1)
+    ):
+        return True
+
+    parsed_url = urlsplit(page_url)
+    page_text = " ".join(
+        BeautifulSoup(page_html, "html.parser").stripped_strings
+    ).casefold()
+    query = dict(parse_qsl(parsed_url.query))
+    if (
+        parsed_url.path.casefold().endswith("trasparenzaamministrativadettaglio.aspx")
+        and query.get("CP") == "3"
+        and "atti generali" in page_text
+    ):
+        return True
+    return any(
+        category in page_text
+        for category in (
+            "categoria atti generali",
+            "categoria atti amministrativi generali",
+        )
+    )
 
 
 def _mapping_section(settings: Mapping[str, Any], name: str) -> Mapping[str, Any]:

@@ -10,6 +10,19 @@ catalogs:
 url_finder:
   partial_max_age_hours: 24
   error_log_filename: "url_finder_error.log"
+  search_max_results: 10
+  preferred_search_domain_suffixes:
+    - ".tn.it"
+    - ".bz.it"
+    - ".it"
+  strict_municipality_names:
+    - "Pieve di Bono-Prezzo"
+  domains:
+    capital: "https://comune.{slug}.it"
+    trentino: "https://www.comune.{slug}.tn.it"
+    south_tyrol_italian: "https://www.comune.{slug}.bz.it"
+    south_tyrol_german: "https://www.gemeinde.{slug}.bz.it"
+    historical: "https://www.comune{slug}.it"
 
 http:
   user_agent: "StatutiComunaliBot/0.1 (+https://github.com)"
@@ -20,8 +33,21 @@ http:
     - "https"
 
 scraper:
-  max_document_link_depth: 2
+  max_document_link_depth: 5
+  trusted_document_host_suffixes:
+    - "trasparenza-valutazione-merito.it"
+    - "servizionline.comunelavis.it"
+  additional_entrypoints:
+    lavis:
+      - url: "https://servizionline.comunelavis.it/cmslavis/portale/trasparenza/trasparenzaamministrativadocs.aspx?R=1&CP=3"
+        context: "statuto"
+  discovery_warnings:
+    lavis: "Statuto individuato tramite una ricerca approfondita nel portale dei servizi online; il reperimento non è immediato."
+  regulation_section_keywords:
+    - "regolamenti"
   max_pdf_pages_for_language_check: 10
+  pdfa_validator_command: "verapdf"
+  pdfa_validation_timeout_sec: 60
   max_filename_length: 100
   language_codes:
     italian:
@@ -40,6 +66,8 @@ scraper:
   document_extensions:
     - ".pdf"
     - ".p7m"
+    - ".doc"
+    - ".docx"
   known_paths:
     - path: "/Amministrazione/Documenti-e-dati/Statuto"
       context: "statuto"
@@ -65,6 +93,7 @@ scraper:
       host: "www.comune.samone.tn.it"
   internal_search_queries:
     statuto:
+      - "statuto comunale"
       - "statuto {comune}"
       - "gemeindesatzung {comune}"
     regolamento:
@@ -72,8 +101,16 @@ scraper:
       - "istituti di partecipazione"
       - "regolamento partecipazione"
       - "partecipazione popolare"
+      - "partecipazione"
       - "volksbefragung verordnung"
   internal_search_max_results: 5
+  maggioli_search:
+    host_suffix: "trasparenza-valutazione-merito.it"
+    endpoint_path: "/api/jsonws/invoke"
+    search_service: "/jcitygov-albi-portlet.ricercatrasversale/search-all"
+    result_limit: 10
+    record_id_parameter_suffix: "_id_dettaglio_pubblicazione"
+    record_path_template: "/web/trasparenza/papca-g/-/papca/display/{record_id}?p_p_state=pop_up"
   statute_keywords:
     - "statuto comunale"
     - "statuto"
@@ -87,10 +124,23 @@ scraper:
     - "avvio del procedimento"
     - "procedimento di approvazione"
     - "proposta di statuto"
+    - "delibera approvazione"
+    - "deliberazione approvazione"
+    - "delibera giunta"
+    - "deliberazione giunta"
+    - "delibera del consiglio"
+    - "deliberazione del consiglio"
+    - "diritti del contribuente"
+    - "statuto speciale"
+    - "statuto di autonomia"
+    - "sonderstatut"
     - "vigili del fuoco"
     - "vv ff"
     - "vvf"
     - "consorzio dei comuni"
+  statute_warning_keywords:
+    - "proposta di modifica"
+    - "proposte di modifica"
   referendum_keywords:
     - "referendum"
     - "partecipazione"

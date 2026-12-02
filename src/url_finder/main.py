@@ -21,7 +21,7 @@ from .csv_file import (
     write_csv_atomic,
 )
 from .search import search_web_urls
-from .slug import candidate_urls
+from .slug import candidate_urls, normalize_slug
 from .validation import URLValidationError, validate_url
 
 LOGGER = logging.getLogger(__name__)
@@ -67,12 +67,17 @@ class URLFinder:
         }
         allowed_schemes = http_settings["allowed_url_schemes"]
         preferred_suffixes = finder_settings["preferred_search_domain_suffixes"]
+        strict_municipality_names = finder_settings.get(
+            "strict_municipality_names", []
+        )
         if (
             len(valid_templates) != len(domain_templates)
             or not isinstance(allowed_schemes, list)
             or not all(isinstance(scheme, str) for scheme in allowed_schemes)
             or not isinstance(preferred_suffixes, list)
             or not all(isinstance(suffix, str) for suffix in preferred_suffixes)
+            or not isinstance(strict_municipality_names, list)
+            or not all(isinstance(name, str) for name in strict_municipality_names)
         ):
             raise TypeError("Configurazione URL non valida in settings.yaml.")
         self._session = session
@@ -84,6 +89,9 @@ class URLFinder:
         self._allowed_schemes: list[str] = allowed_schemes
         self._search_max_results = int(finder_settings["search_max_results"])
         self._preferred_search_domain_suffixes: list[str] = preferred_suffixes
+        self._strict_municipality_names = {
+            normalize_slug(name) for name in strict_municipality_names
+        }
         self._last_request: float | None = None
 
     def _wait_for_request(self) -> None:
@@ -101,6 +109,9 @@ class URLFinder:
             self._timeout,
             self._user_agent,
             self._allowed_schemes,
+            require_full_name=(
+                normalize_slug(municipality) in self._strict_municipality_names
+            ),
         )
 
     def resolve(self, municipality: str, existing_url: str = "") -> str:
@@ -113,7 +124,7 @@ class URLFinder:
             try:
                 return self._validate(url, municipality)
             except URLValidationError as error:
-                raise URLResolutionError(municipality, attempts, str(error)) from error
+                failure_reasons.append(f"URL esistente non valido: {error}")
 
         for url in candidate_urls(municipality, self._domain_templates):
             attempts.append(url)

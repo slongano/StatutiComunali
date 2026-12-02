@@ -1,7 +1,9 @@
 """Test offline del modulo di ricerca e download dei documenti."""
 
+import base64
 import csv
 import hashlib
+import html
 import json
 import logging
 from io import BytesIO
@@ -14,7 +16,16 @@ import requests
 from pypdf import PdfWriter
 
 from src.common.settings import load_settings
-from src.scraper.main import ScraperError, build_parser, load_communities, run_scraper
+from src.scraper.downloader import download_document
+from src.scraper.http_client import HttpClient, ScraperHTTPError
+from src.scraper.main import (
+    ScraperError,
+    _is_in_transparency_acts_section,
+    _process_community,
+    build_parser,
+    load_communities,
+    run_scraper,
+)
 from src.scraper.metadata import (
     build_document_metadata,
     extract_page_metadata,
@@ -26,21 +37,35 @@ from src.scraper.models import (
     DocumentKind,
 )
 from src.scraper.navigation import SiteNavigator, extract_document_candidates
-from src.scraper.pdf_utils import detect_pdf_language
+from src.scraper.pdf_utils import detect_pdf_language, validate_pdfa
 from src.scraper.reports import build_markdown_report, build_summary
 from src.scraper.storage import save_document
 
 _SCRAPER_SETTINGS = {
-    "document_extensions": [".pdf", ".p7m"],
+    "document_extensions": [".pdf", ".p7m", ".doc", ".docx"],
     "statute_keywords": ["statuto comunale", "statuto", "gemeindesatzung"],
     "statute_excluded_keywords": [
         "bozza",
         "entwurf",
         "avvio del procedimento",
+        "delibera approvazione",
+        "deliberazione approvazione",
+        "delibera giunta",
+        "deliberazione giunta",
+        "delibera del consiglio",
+        "deliberazione del consiglio",
+        "diritti del contribuente",
+        "statuto speciale",
+        "statuto di autonomia",
+        "sonderstatut",
         "vigili del fuoco",
         "vv ff",
         "vvf",
         "consorzio dei comuni",
+    ],
+    "statute_warning_keywords": [
+        "proposta di modifica",
+        "proposte di modifica",
     ],
     "referendum_keywords": [
         "referendum",
@@ -61,9 +86,13 @@ _SCRAPER_SETTINGS = {
         "verordnung",
         "gemeindeverordnung",
     ],
+    "regulation_section_keywords": ["regolamenti"],
+    "trusted_document_host_suffixes": ["trasparenza-valutazione-merito.it"],
     "italian_language_markers": ["statuto", "comune", "regolamento"],
     "german_language_markers": ["gemeinde", "verordnung", "gemeinderat"],
     "max_pdf_pages_for_language_check": 3,
+    "pdfa_validator_command": "verapdf",
+    "pdfa_validation_timeout_sec": 60,
     "max_filename_length": 100,
     "statute_filename": "Statuto",
     "pdf_extension": ".pdf",
@@ -74,7 +103,7 @@ _SCRAPER_SETTINGS = {
     "summary_filename": "scraper_summary.json",
     "report_filename": "scraper_report.md",
     "known_paths": [],
-    "max_document_link_depth": 2,
+    "max_document_link_depth": 5,
     "language_codes": {"italian": ["it"], "german": ["de", "deu"]},
 }
 
@@ -140,6 +169,87 @@ def test_extract_document_candidates_finds_statute_and_referendum_regulation() -
     assert (
         documents[0].file_url == "https://comune.example.it/files/statuto-vigente.pdf"
     )
+
+
+def test_extract_document_candidates_ignores_statute_approval_resolutions() -> None:
+    html = """
+    <html><body>
+      <a href="/content/download/547/8357/file/STATUTO+BORGO+CHIESE+per+pubblicazione.pdf">
+        STATUTO BORGO CHIESE per pubblicazione
+      </a>
+      <a href="/ocmultibinary/download/547/8359/7/approval.pdf/file/Delibera+21_2017.pdf">
+        Delibera approvazione Statuto
+      </a>
+      <a href="/ocmultibinary/download/547/8359/7/provincial.pdf/file/delibera+giunta+provinciale+n.+1464.pdf">
+        Scarica il file
+      </a>
+    </body></html>
+    """
+
+    documents = extract_document_candidates(
+        html,
+        "https://www.comune.borgochiese.tn.it/Amministrazione/Documenti-e-dati/"
+        "Documenti-funzionamento-interno/Statuto-Comunale",
+        _SCRAPER_SETTINGS,
+        context_type="statuto",
+        context_title="Statuto Comunale",
+    )
+
+    assert [(item.tipo_documento, item.titolo_ufficiale) for item in documents] == [
+        ("statuto", "STATUTO BORGO CHIESE per pubblicazione"),
+    ]
+    assert documents[0].file_url == (
+        "https://www.comune.borgochiese.tn.it/content/download/547/8357/file/"
+        "STATUTO+BORGO+CHIESE+per+pubblicazione.pdf"
+    )
+
+
+def test_extract_document_candidates_prefers_explicit_statute_over_attachments() -> None:
+    html = """
+    <html><body>
+      <a href="/files/statuto-comunale.pdf">Statuto Comune Giovo 2015</a>
+      <a href="/files/modifica-articolo-2.pdf">Modifica articolo 2</a>
+      <a href="/files/allegato-a.pdf">Allegato A - Planimetria del territorio</a>
+    </body></html>
+    """
+
+    documents = extract_document_candidates(
+        html,
+        "https://comune.example.it/Amministrazione/Statuto-comunale",
+        _SCRAPER_SETTINGS,
+        context_type="statuto",
+        context_title="Statuto comunale",
+    )
+
+    assert [item.file_url for item in documents] == [
+        "https://comune.example.it/files/statuto-comunale.pdf",
+    ]
+
+
+def test_extract_document_candidates_keeps_proposals_for_vigency_review() -> None:
+    html = """
+    <html><body>
+      <a href="/files/contribuente.pdf">
+        Regolamento applicazione Statuto dei diritti del contribuente
+      </a>
+      <a href="/files/proposte.pdf">
+        2026 Statuto comunale proposte di modifica
+      </a>
+      <a href="/files/sonderstatut.pdf">
+        Statuto speciale per il Trentino-Alto Adige - Sonderstatut
+      </a>
+    </body></html>
+    """
+
+    documents = extract_document_candidates(
+        html,
+        "https://comune.example.it/atti",
+        _SCRAPER_SETTINGS,
+    )
+
+    assert [(item.tipo_documento, item.titolo_ufficiale) for item in documents] == [
+        ("statuto", "2026 Statuto comunale proposte di modifica"),
+    ]
 
 
 def test_extract_document_candidates_rejects_non_target_participation_documents() -> None:
@@ -332,6 +442,254 @@ def test_pdf_language_check_scans_more_than_three_pages(
         b"%PDF-1.4\n%%EOF",
         load_settings()["scraper"],
     ) == ("it", None)
+
+
+@pytest.mark.parametrize(
+    ("extension", "content_type"),
+    [
+        (".doc", "application/msword"),
+        (
+            ".docx",
+            "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        ),
+    ],
+)
+def test_download_document_preserves_word_attachment(
+    extension: str,
+    content_type: str,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    candidate = _candidate(
+        "statuto",
+        "Statuto comunale",
+        f"https://comune.example.it/files/statuto{extension}",
+    )
+    monkeypatch.setattr(
+        "src.scraper.downloader.detect_pdf_language",
+        Mock(side_effect=AssertionError("Il documento Word non è un PDF")),
+    )
+    monkeypatch.setattr(
+        "src.scraper.downloader.validate_pdfa",
+        Mock(side_effect=AssertionError("Il documento Word non è un PDF")),
+    )
+    client = Mock()
+    client.get.return_value = SimpleNamespace(
+        status_code=200,
+        url=candidate.file_url,
+        content=b"word document",
+        headers={"Content-Type": content_type},
+    )
+
+    downloaded = download_document(candidate, client, _SCRAPER_SETTINGS)
+
+    assert downloaded.content == b"word document"
+    assert downloaded.file_extension == extension
+    assert downloaded.file_url == candidate.file_url
+    assert downloaded.validazione_pdfa == "non_applicabile"
+    assert downloaded.anomalia_formato is not None
+    assert extension in downloaded.anomalia_formato
+
+    metadata = build_document_metadata(
+        _community(),
+        candidate,
+        {},
+        hash_sha256=downloaded.hash_sha256,
+        lingua_rilevata=downloaded.lingua_rilevata,
+    )
+    metadata["estensione_file"] = downloaded.file_extension
+    saved = save_document(
+        downloaded.content,
+        metadata,
+        tmp_path / "downloads",
+        _SCRAPER_SETTINGS,
+        force=False,
+    )
+    expected_filename = f"Statuto{extension}"
+    assert saved["nome_file"] == expected_filename
+    assert (
+        tmp_path / "downloads" / _community().slug / expected_filename
+    ).read_bytes() == b"word document"
+
+
+def test_validate_pdfa_reports_non_compliant_document(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    report = """<?xml version="1.0"?>
+    <report><jobs><job>
+    <validationReport profileName="PDF/A-1b validation profile" isCompliant="true"/>
+    <validationReport profileName="PDF/A-2b validation profile" isCompliant="false">
+    <details passedRules="101" failedRules="2"/>
+    </validationReport></job></jobs></report>"""
+    runner = Mock(return_value=SimpleNamespace(stdout=report, stderr="", returncode=0))
+    monkeypatch.setattr(
+        "src.scraper.pdf_utils.shutil.which", lambda _: "/usr/bin/verapdf"
+    )
+    monkeypatch.setattr(
+        "src.scraper.pdf_utils._extract_pdf_payload",
+        lambda content: content,
+    )
+    monkeypatch.setattr("src.scraper.pdf_utils.subprocess.run", runner)
+
+    status, warning = validate_pdfa(_make_pdf(), _SCRAPER_SETTINGS)
+
+    assert status == "non_conforme"
+    assert warning is not None
+    assert "PDF/A-2b" in warning
+    assert "regole non superate: 2" in warning
+    assert runner.call_args.args[0][1:7] == [
+        "--format",
+        "xml",
+        "--flavour",
+        "0",
+        "--loglevel",
+        "0",
+    ]
+
+
+def test_validate_pdfa_reports_compliant_document(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    report = """<report><jobs><job><validationReport
+    profileName="PDF/A-2b validation profile" isCompliant="true"/>
+    </job></jobs></report>"""
+    runner = Mock(return_value=SimpleNamespace(stdout=report, stderr="", returncode=0))
+    monkeypatch.setattr(
+        "src.scraper.pdf_utils.shutil.which", lambda _: "/usr/bin/verapdf"
+    )
+    monkeypatch.setattr(
+        "src.scraper.pdf_utils._extract_pdf_payload",
+        lambda content: content,
+    )
+    monkeypatch.setattr("src.scraper.pdf_utils.subprocess.run", runner)
+
+    status, warning = validate_pdfa(_make_pdf(), _SCRAPER_SETTINGS)
+
+    assert status == "conforme"
+    assert warning is None
+
+
+def test_validate_pdfa_warns_when_verapdf_is_unavailable(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(
+        "src.scraper.downloader.validate_pdfa",
+        lambda content, settings: (
+            "non_verificabile",
+            "veraPDF non disponibile nel test.",
+        ),
+    )
+
+    status, warning = validate_pdfa(_make_pdf(), _SCRAPER_SETTINGS)
+
+    assert status == "non_verificabile"
+    assert warning is not None
+    assert "non disponibile" in warning
+
+
+@pytest.mark.parametrize(
+    ("page_url", "expected"),
+    [
+        (
+            (
+                "https://comune.example.it/Amministrazione-Trasparente/"
+                "Disposizioni-generali/Atti-generali"
+            ),
+            True,
+        ),
+        (
+            (
+                "https://comune.example.it/Amministrazione/Documenti-e-dati/"
+                "Documenti-funzionamento-interno/Statuto-comunale"
+            ),
+            False,
+        ),
+    ],
+)
+def test_statute_location_matches_expected_transparency_section(
+    page_url: str,
+    expected: bool,
+) -> None:
+    assert _is_in_transparency_acts_section(page_url) is expected
+
+
+def test_lavis_attigi_generali_detail_is_recognized_from_portal_category() -> None:
+    page_url = (
+        "https://servizionline.example.it/cmslavis/portale/trasparenza/"
+        "trasparenzaamministrativadettaglio.aspx?CP=3&CDOC=677"
+    )
+
+    assert _is_in_transparency_acts_section(
+        page_url,
+        "<h2>Atti generali</h2>",
+    )
+
+
+def test_maggioli_statute_category_counts_as_transparency_acts_section() -> None:
+    page_html = (
+        "<div>Categoria ATTI GENERALI</div>"
+        "<div>Sottocategoria STATUTI E LEGGI REGIONALI</div>"
+    )
+
+    assert _is_in_transparency_acts_section(
+        "https://borgo.trasparenza-valutazione-merito.it/"
+        "web/trasparenza/papca-g/-/papca/display/9518913",
+        page_html,
+    )
+
+
+def test_process_community_flags_non_immediate_and_proposed_statutes(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    community = Community(
+        codice_istat="22103",
+        comune="Lavis",
+        comunita_di_valle="Comunità Rotaliana-Königsberg",
+        url_sito_ufficiale="https://www.comune.lavis.tn.it/it",
+        slug="lavis",
+    )
+    candidate = DocumentCandidate(
+        tipo_documento="statuto",
+        titolo_ufficiale="2026 Statuto comunale proposte di modifica",
+        pagina_scheda_url=(
+            "https://servizionline.example.it/cmslavis/portale/trasparenza/"
+            "trasparenzaamministrativadettaglio.aspx?CP=3&CDOC=677"
+        ),
+        file_url="https://servizionline.example.it/getfile.aspx?ref=2616",
+    )
+    navigator = Mock()
+    navigator.find_documents.return_value = [candidate]
+    navigator.get_page_html.return_value = "<h2>Atti generali</h2>"
+    monkeypatch.setattr(
+        "src.scraper.main._process_candidate",
+        lambda *args, **kwargs: ({}, []),
+    )
+    settings = {
+        "scraper": {
+            **_SCRAPER_SETTINGS,
+            "discovery_warnings": {
+                "lavis": "Il reperimento dello statuto non è immediato."
+            },
+        }
+    }
+
+    result = _process_community(
+        community,
+        navigator,
+        Mock(),
+        settings,
+        tmp_path,
+        dry_run=True,
+        force=False,
+    )
+
+    assert any("non è immediato" in anomaly for anomaly in result.anomalies)
+    assert any("proposta di modifica" in anomaly for anomaly in result.anomalies)
+    assert not any(
+        "reperito fuori dalla sezione Amministrazione Trasparente" in anomaly
+        for anomaly in result.anomalies
+    )
 
 
 @pytest.mark.parametrize(
@@ -539,6 +897,491 @@ def test_navigator_follows_document_links_to_pdf_endpoints() -> None:
     assert signature_page not in [call.args[0] for call in client.get.call_args_list]
 
 
+def test_navigator_follows_trusted_maggioli_and_javascript_download_links() -> None:
+    home_url = "https://comune.example.it/"
+    documents_url = "https://comune.example.it/it/documenti_pubblici/1000359"
+    portal = "https://borgo.trasparenza-valutazione-merito.it"
+    statute_section = f"{portal}/web/trasparenza/statuto"
+    regulation_section = f"{portal}/web/trasparenza/regolamenti"
+    statute_page = f"{portal}/web/trasparenza/dettaglio-statuto"
+    regulation_page = f"{portal}/web/trasparenza/dettaglio-regolamento"
+    statute_download = f"{portal}/web/trasparenza/download?uuid=statuto"
+    regulation_download = f"{portal}/documents/download?uuid=regolamento"
+
+    def html_response(url: str, html: str) -> SimpleNamespace:
+        return SimpleNamespace(
+            status_code=200,
+            url=url,
+            content=html.encode(),
+            text=html,
+            headers={"Content-Type": "text/html"},
+        )
+
+    responses = {
+        home_url: html_response(
+            home_url,
+            '<a href="/it/documenti_pubblici/1000359">'
+            "Statuto e Regolamenti</a>",
+        ),
+        documents_url: html_response(
+            documents_url,
+            f'<a href="{statute_section}">Statuto</a>'
+            f'<a href="{regulation_section}">Regolamenti</a>'
+            '<a href="https://eviltrasparenza-valutazione-merito.it/statuto">'
+            "Statuto fraudolento</a>",
+        ),
+        statute_section: html_response(
+            statute_section,
+            f'<a href="{statute_page}">Statuto comunale vigente</a>',
+        ),
+        regulation_section: html_response(
+            regulation_section,
+            f'<a href="{regulation_page}">'
+            "Regolamento per la partecipazione popolare</a>",
+        ),
+        statute_page: html_response(
+            statute_page,
+            "<h1>Statuto comunale vigente</h1>"
+            '<button onclick="window.open(\'download?uuid=statuto\')">'
+            "Scarica PDF</button>",
+        ),
+        regulation_page: html_response(
+            regulation_page,
+            "<h1>Regolamento per la partecipazione popolare</h1>"
+            '<button onclick="window.open(\'/documents/download?uuid=regolamento\')">'
+            "Scarica PDF</button>",
+        ),
+        statute_download: SimpleNamespace(
+            status_code=200,
+            url=statute_download,
+            content=b"%PDF-statuto",
+            text="",
+            headers={"Content-Type": "application/pdf"},
+        ),
+        regulation_download: SimpleNamespace(
+            status_code=200,
+            url=regulation_download,
+            content=b"%PDF-regolamento",
+            text="",
+            headers={"Content-Type": "application/pdf"},
+        ),
+    }
+    client = Mock()
+    client.get.side_effect = lambda url: responses.get(
+        url,
+        SimpleNamespace(status_code=404, url=url, content=b"", text="", headers={}),
+    )
+    settings = {
+        "http": {"allowed_url_schemes": ["http", "https"]},
+        "scraper": {
+            **_SCRAPER_SETTINGS,
+            "known_paths": [],
+            "internal_search_queries": {},
+        },
+    }
+
+    documents = SiteNavigator(settings, client).find_documents(_community())
+
+    assert {(item.tipo_documento, item.file_url) for item in documents} == {
+        ("statuto", statute_download),
+        ("regolamento", regulation_download),
+    }
+    requested_urls = [call.args[0] for call in client.get.call_args_list]
+    assert documents_url in requested_urls
+    assert statute_page in requested_urls
+    assert regulation_page in requested_urls
+    assert (
+        "https://eviltrasparenza-valutazione-merito.it/statuto"
+        not in requested_urls
+    )
+
+
+def test_navigator_follows_maggioli_iframe_and_decodes_attachment_url() -> None:
+    home_url = "https://comune.example.it/"
+    documents_url = "https://comune.example.it/it/documenti_pubblici/1000359"
+    portal = "https://borgo.trasparenza-valutazione-merito.it"
+    statute_section = (
+        f"{portal}/web/trasparenza/dettaglio-trasparenza?"
+        "p_p_id=jcitygovmenutrasversaleleftcolumn_WAR_jcitygovalbiportlet&"
+        "p_p_lifecycle=0&_jcitygovmenutrasversaleleftcolumn_WAR_"
+        "jcitygovalbiportlet_current-page-parent=57720&"
+        "_jcitygovmenutrasversaleleftcolumn_WAR_"
+        "jcitygovalbiportlet_current-page=1452836406"
+    )
+    grid_url = f"{portal}/web/trasparenza/papca-g/-/papca/igrid/1452888464/1452836406"
+    detail_url = (
+        f"{portal}/web/trasparenza/papca-g/-/papca/display/"
+        "9518913?p_p_state=pop_up"
+    )
+    download_url = (
+        f"{portal}/web/trasparenza/papca-g?p_p_resource_id=downloadAllegato"
+        "&id=23896451"
+    )
+    regulation_detail_url = (
+        f"{portal}/web/trasparenza/papca-g/-/papca/display/"
+        "9521874?p_p_state=pop_up"
+    )
+    regulation_search_result_url = (
+        f"{portal}/web/trasparenza/dettaglio-trasparenza?"
+        "_jcitygovmenutrasversaleleftcolumn_WAR_jcitygovalbiportlet_"
+        "id_dettaglio_pubblicazione=9521874"
+    )
+    regulation_download_url = (
+        f"{portal}/web/trasparenza/papca-g?p_p_resource_id=downloadAllegato"
+        "&id=9521874"
+    )
+    encoded_download_url = base64.b64encode(download_url.encode()).decode()
+    encoded_regulation_download_url = base64.b64encode(
+        regulation_download_url.encode()
+    ).decode()
+
+    def html_response(url: str, html: str) -> SimpleNamespace:
+        return SimpleNamespace(
+            status_code=200,
+            url=url,
+            content=html.encode(),
+            text=html,
+            headers={"Content-Type": "text/html"},
+        )
+
+    grid_html = f"""
+    <table><tbody>
+      <tr>
+        <td>ATTI GENERALI / STATUTI E LEGGI REGIONALI</td>
+        <td>2015/65</td><td>STATUTO COMUNALE</td>
+        <td><a href="{detail_url}" title="Apri Dettaglio"></a></td>
+      </tr>
+      <tr>
+        <td>ATTI GENERALI / STATUTI E LEGGI REGIONALI</td>
+        <td>0/0</td><td>CODICE ENTI LOCALI</td>
+        <td><a href="{portal}/papca/display/9530009" title="Apri Dettaglio"></a></td>
+      </tr>
+    </tbody></table>
+    """
+    detail_html = f"""
+    <h1>Dettaglio Atto</h1>
+    <table><tbody><tr>
+      <td>Titolo</td><td>Scarica Statuto Comunale Allegato parte integrante</td>
+      <td><a href="javascript:void(0)" title="Download documento"
+        onclick="window.open(atob('{encoded_download_url}'))"></a></td>
+    </tr></tbody></table>
+    """
+    regulation_detail_html = f"""
+    <h1>Dettaglio Atto</h1>
+    <div>Categoria ATTI GENERALI</div>
+    <table><tbody><tr>
+      <td>Titolo</td>
+      <td>Scarica Regolamento partecipazione e consultazione dei cittadini</td>
+      <td><a href="javascript:void(0)" title="Download documento"
+        onclick="window.open(atob('{encoded_regulation_download_url}'))"></a></td>
+    </tr></tbody></table>
+    """
+    search_results = [
+        {
+            "link": regulation_search_result_url,
+            "titoloDocumento": "Regolamento partecipazione e consultazione dei cittadini",
+            "titoloTarget": "Atti amministrativi generali",
+        }
+    ]
+    responses = {
+        home_url: html_response(
+            home_url,
+            '<a href="/it/documenti_pubblici/1000359">'
+            "Statuto e Regolamenti</a>",
+        ),
+        documents_url: html_response(
+            documents_url,
+            f'<a href="{html.escape(statute_section, quote=True)}">Statuto</a>',
+        ),
+        statute_section: html_response(
+            statute_section,
+            '<script>Liferay.authToken="test-auth";'
+            'Liferay.ThemeDisplay={getCompanyId:function(){return"123"},'
+            'getScopeGroupId:function(){return"456"}};</script>'
+            '<a data-mainurl="/web/trasparenza/papca-g/-/papca/igrid/1452888464" '
+            'data-idmenuitem="1452836406"></a>'
+            f'<iframe src="{grid_url}" title="Statuto comunale"></iframe>',
+        ),
+        grid_url: html_response(
+            grid_url,
+            grid_html
+            + f'<a href="{portal}/papca-g?format=pdf">Versione stampabile</a>',
+        ),
+        detail_url: html_response(detail_url, detail_html),
+        regulation_detail_url: html_response(
+            regulation_detail_url, regulation_detail_html
+        ),
+        download_url: SimpleNamespace(
+            status_code=200,
+            url=download_url,
+            content=b"%PDF-statuto",
+            text="",
+            headers={"Content-Type": "application/pdf"},
+        ),
+        regulation_download_url: SimpleNamespace(
+            status_code=200,
+            url=regulation_download_url,
+            content=b"%PDF-regolamento",
+            text="",
+            headers={"Content-Type": "application/pdf"},
+        ),
+    }
+    client = Mock()
+    client.get.side_effect = lambda url: responses.get(
+        url,
+        SimpleNamespace(status_code=404, url=url, content=b"", text="", headers={}),
+    )
+    client.post.return_value = SimpleNamespace(
+        status_code=200,
+        url=f"{portal}/api/jsonws/invoke",
+        content=json.dumps(json.dumps(search_results)).encode(),
+        text=json.dumps(json.dumps(search_results)),
+        headers={"Content-Type": "application/json"},
+    )
+    settings = {
+        "http": {"allowed_url_schemes": ["http", "https"]},
+        "scraper": {
+            **_SCRAPER_SETTINGS,
+            "known_paths": [],
+            "internal_search_queries": {"regolamento": ["partecipazione"]},
+            "maggioli_search": {
+                "host_suffix": "trasparenza-valutazione-merito.it",
+                "endpoint_path": "/api/jsonws/invoke",
+                "search_service": (
+                    "/jcitygov-albi-portlet.ricercatrasversale/search-all"
+                ),
+                "result_limit": 10,
+                "record_id_parameter_suffix": "_id_dettaglio_pubblicazione",
+                "record_path_template": (
+                    "/web/trasparenza/papca-g/-/papca/display/"
+                    "{record_id}?p_p_state=pop_up"
+                ),
+            },
+        },
+    }
+
+    documents = SiteNavigator(settings, client).find_documents(_community())
+
+    assert {(item.tipo_documento, item.file_url) for item in documents} == {
+        ("statuto", download_url),
+        ("regolamento", regulation_download_url),
+    }
+    assert "statuto comunale" in documents[0].titolo_ufficiale.casefold()
+    assert any(
+        "regolamento partecipazione" in item.titolo_ufficiale.casefold()
+        for item in documents
+    )
+    requested_urls = [call.args[0] for call in client.get.call_args_list]
+    assert detail_url in requested_urls
+    assert regulation_detail_url in requested_urls
+    assert all(encoded_download_url not in url for url in requested_urls)
+    assert all("format=pdf" not in url for url in requested_urls)
+    assert f"{portal}/papca/display/9530009" not in requested_urls
+    client.post.assert_called_once()
+
+
+def test_maggioli_search_skips_other_trusted_portal_hosts(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    home_url = "https://comune.example.it/"
+    portal_url = "https://servizi.example.it/portal.aspx"
+
+    def response(url: str, html: str) -> SimpleNamespace:
+        return SimpleNamespace(
+            status_code=200,
+            url=url,
+            content=html.encode(),
+            text=html,
+            headers={"Content-Type": "text/html"},
+        )
+
+    client = Mock()
+    client.get.side_effect = lambda url: {
+        home_url: response(home_url, "<html></html>"),
+        portal_url: response(portal_url, "<html>Portale servizi</html>"),
+    }.get(url, SimpleNamespace(status_code=404, url=url, content=b"", text=""))
+    settings = {
+        "http": {"allowed_url_schemes": ["http", "https"]},
+        "scraper": {
+            **_SCRAPER_SETTINGS,
+            "known_paths": [],
+            "trusted_document_host_suffixes": [
+                "servizi.example.it",
+                "trasparenza-valutazione-merito.it",
+            ],
+            "additional_entrypoints": {
+                "comunediprova": [{"url": portal_url, "context": "statuto"}]
+            },
+            "internal_search_queries": {
+                "statuto": ["statuto comunale"],
+                "regolamento": ["regolamento referendum"],
+            },
+            "maggioli_search": {
+                "host_suffix": "trasparenza-valutazione-merito.it",
+                "endpoint_path": "/api/jsonws/invoke",
+                "search_service": "/jcitygov-albi-portlet/search-all",
+                "result_limit": 10,
+                "record_id_parameter_suffix": "_id_dettaglio_pubblicazione",
+                "record_path_template": "/web/trasparenza/display/{record_id}",
+            },
+        },
+    }
+
+    with caplog.at_level(logging.WARNING):
+        documents = SiteNavigator(settings, client).find_documents(_community())
+
+    assert documents == []
+    assert "Ricerca globale J-CityGov non disponibile" not in caplog.text
+    client.post.assert_not_called()
+
+
+def test_http_client_post_validates_url_and_uses_session() -> None:
+    session = Mock(spec=requests.Session)
+    response = Mock()
+    session.post.return_value = response
+    client = HttpClient(
+        {
+            "user_agent": "test-agent",
+            "request_timeout_sec": 12,
+            "delay_between_requests_sec": 0,
+            "allowed_url_schemes": ["https"],
+        },
+        session=session,
+    )
+
+    assert client.post("https://example.com/api", {"cmd": "{}"}) is response
+    session.post.assert_called_once_with(
+        "https://example.com/api",
+        data={"cmd": "{}"},
+        headers={"User-Agent": "test-agent"},
+        timeout=12.0,
+        allow_redirects=True,
+    )
+    with pytest.raises(ScraperHTTPError, match="Schema o host"):
+        client.post("http://example.com/api", {"cmd": "{}"})
+
+
+def test_http_client_post_supports_multipart_form() -> None:
+    session = Mock(spec=requests.Session)
+    response = Mock()
+    session.post.return_value = response
+    client = HttpClient(
+        {
+            "user_agent": "test-agent",
+            "request_timeout_sec": 12,
+            "delay_between_requests_sec": 0,
+            "allowed_url_schemes": ["https"],
+        },
+        session=session,
+    )
+
+    assert client.post(
+        "https://example.com/search",
+        {"query": "Statuto"},
+        multipart=True,
+    ) is response
+    session.post.assert_called_once_with(
+        "https://example.com/search",
+        files=[("query", (None, "Statuto"))],
+        headers={"User-Agent": "test-agent"},
+        timeout=12.0,
+        allow_redirects=True,
+    )
+
+
+@pytest.mark.parametrize(
+    ("failure_mode", "expected_warning"),
+    [
+        ("rate_limit", "HTTP 429 durante la ricerca interna"),
+        ("timeout", "Timeout durante la ricerca interna"),
+    ],
+)
+def test_navigator_preserves_documents_when_internal_search_is_unavailable(
+    caplog: pytest.LogCaptureFixture,
+    failure_mode: str,
+    expected_warning: str,
+) -> None:
+    home_url = "https://comune.example.it/"
+    statute_search = (
+        "https://comune.example.it/search?q=statuto+Comune+di+Prova"
+    )
+    regulation_search = (
+        "https://comune.example.it/search?q=regolamento+referendum"
+    )
+    statute_page = "https://comune.example.it/documenti/statuto"
+    home_html = (
+        '<form action="/search" method="get">'
+        '<input type="search" name="q"></form>'
+    )
+    search_html = '<a href="/documenti/statuto">Statuto comunale vigente</a>'
+    statute_html = (
+        '<h1>Statuto comunale vigente</h1>'
+        '<a href="/files/statuto.pdf">Scarica PDF</a>'
+    )
+    responses = {
+        home_url: SimpleNamespace(
+            status_code=200,
+            url=home_url,
+            content=home_html.encode(),
+            text=home_html,
+            headers={"Content-Type": "text/html"},
+        ),
+        statute_search: SimpleNamespace(
+            status_code=200,
+            url=statute_search,
+            content=search_html.encode(),
+            text=search_html,
+            headers={"Content-Type": "text/html"},
+        ),
+        regulation_search: SimpleNamespace(
+            status_code=429,
+            url=regulation_search,
+            content=b"",
+            text="",
+            headers={"Content-Type": "text/html"},
+        ),
+        statute_page: SimpleNamespace(
+            status_code=200,
+            url=statute_page,
+            content=statute_html.encode(),
+            text=statute_html,
+            headers={"Content-Type": "text/html"},
+        ),
+    }
+    client = Mock()
+
+    def get_response(url: str) -> SimpleNamespace:
+        if url == regulation_search and failure_mode == "timeout":
+            raise requests.Timeout("timeout test")
+        return responses.get(
+            url,
+            SimpleNamespace(
+                status_code=404, url=url, content=b"", text="", headers={}
+            ),
+        )
+
+    client.get.side_effect = get_response
+    settings = {
+        "http": {"allowed_url_schemes": ["http", "https"]},
+        "scraper": {
+            **_SCRAPER_SETTINGS,
+            "known_paths": [],
+            "internal_search_queries": {
+                "statuto": ["statuto {comune}"],
+                "regolamento": ["regolamento referendum"],
+            },
+        },
+    }
+
+    with caplog.at_level(logging.WARNING):
+        documents = SiteNavigator(settings, client).find_documents(_community())
+
+    assert len(documents) == 1
+    assert documents[0].tipo_documento == "statuto"
+    assert documents[0].file_url == "https://comune.example.it/files/statuto.pdf"
+    assert expected_warning in caplog.text
+
+
 def test_navigator_uses_capriana_statute_route() -> None:
     home_url = "https://www.comune.capriana.tn.it/"
     statute_page = (
@@ -683,11 +1526,30 @@ def test_navigator_skips_broad_transparency_tree_and_procurement_links() -> None
     [
         (
             "statuto",
+            "statuto comunale",
+            "statuto+comunale",
+            "Statuto Comunale",
+            (
+                "Amministrazione/Documenti-e-dati/"
+                "Documenti-funzionamento-interno/Statuto-Comunale"
+            ),
+            "statuto-comunale.pdf",
+        ),
+        (
+            "statuto",
             "statuto {comune}",
             "statuto+Comune+di+Prova",
             "Statuto comunale vigente",
             "documenti/statuto-comunale",
             "statuto-vigente.pdf",
+        ),
+        (
+            "statuto",
+            "statuto {comune}",
+            "statuto+Comune+di+Prova",
+            "Statuto comunale vigente",
+            "documenti/statuto-comunale",
+            "statuto-vigente.doc",
         ),
         (
             "regolamento",
@@ -767,6 +1629,123 @@ def test_navigator_uses_internal_search_when_known_paths_miss(
     assert search_url in [call.args[0] for call in client.get.call_args_list]
 
 
+def test_navigator_uses_post_search_and_resolves_extensionless_attachment() -> None:
+    home_url = "https://www.comune.example.it/it"
+    entrypoint_url = (
+        "https://servizi.example.it/cms/trasparenza/docs.aspx?R=1&CP=3"
+    )
+    results_url = (
+        "https://servizi.example.it/cms/trasparenza/ricerca.aspx?CP=3"
+    )
+    detail_url = (
+        "https://servizi.example.it/cms/trasparenza/dettaglio.aspx?CP=3&CDOC=677"
+    )
+    attachment_url = (
+        "https://servizi.example.it/cms/trasparenza/getfile.aspx?ref=2616"
+    )
+    query_field = (
+        "ctl00$ctl00$area_main$ContentPlaceHolderContenuto$"
+        "trasparenza_container$btnSearch_hidden"
+    )
+    target_id = "ctl00_ctl00_area_main_ContentPlaceHolderContenuto_btnSearch_hidden"
+    entrypoint_html = f"""
+    <form method="post" action="./docs.aspx?R=1&amp;CP=3">
+      <input type="hidden" name="__VIEWSTATE" value="view-state">
+      <input type="search" placeholder="Cerca i documenti pubblicati">
+      <input type="hidden" name="{query_field}" id="{target_id}" value="">
+    </form>
+    """
+    results_html = (
+        '<a href="/cms/trasparenza/dettaglio.aspx?CP=3&amp;CDOC=677">'
+        "Statuto comunale</a>"
+    )
+    detail_html = (
+        '<a href="/cms/trasparenza/getfile.aspx?ref=2616">'
+        "Statuto del CC 31 2024</a>"
+    )
+    responses = {
+        home_url: SimpleNamespace(
+            status_code=500,
+            url=home_url,
+            content=b"",
+            text="",
+            headers={"Content-Type": "text/html"},
+        ),
+        entrypoint_url: SimpleNamespace(
+            status_code=200,
+            url=entrypoint_url,
+            content=entrypoint_html.encode(),
+            text=entrypoint_html,
+            headers={"Content-Type": "text/html"},
+        ),
+        detail_url: SimpleNamespace(
+            status_code=200,
+            url=detail_url,
+            content=detail_html.encode(),
+            text=detail_html,
+            headers={"Content-Type": "text/html"},
+        ),
+        attachment_url: SimpleNamespace(
+            status_code=200,
+            url=attachment_url,
+            content=b"%PDF-1.4\n",
+            text="",
+            headers={"Content-Type": "application/unknown"},
+        ),
+    }
+    client = Mock()
+    client.get.side_effect = lambda url: responses.get(
+        url,
+        SimpleNamespace(status_code=404, url=url, content=b"", text="", headers={}),
+    )
+    client.post.return_value = SimpleNamespace(
+        status_code=200,
+        url=results_url,
+        content=results_html.encode(),
+        text=results_html,
+        headers={"Content-Type": "text/html"},
+    )
+    community = Community(
+        codice_istat="22001",
+        comune="Lavis",
+        comunita_di_valle="Valle di Prova",
+        url_sito_ufficiale=home_url,
+        slug="lavis",
+    )
+    settings = {
+        "http": {"allowed_url_schemes": ["http", "https"]},
+        "scraper": {
+            **_SCRAPER_SETTINGS,
+            "known_paths": [],
+            "trusted_document_host_suffixes": ["servizi.example.it"],
+            "additional_entrypoints": {
+                "lavis": [{"url": entrypoint_url, "context": "statuto"}],
+            },
+            "internal_search_queries": {
+                "statuto": ["statuto comunale"],
+                "regolamento": [],
+            },
+        },
+    }
+
+    documents = SiteNavigator(settings, client).find_documents(community)
+
+    assert len(documents) == 1
+    assert documents[0].titolo_ufficiale == "Statuto del CC 31 2024"
+    assert documents[0].pagina_scheda_url == detail_url
+    assert documents[0].file_url == attachment_url
+    client.post.assert_called_once_with(
+        entrypoint_url,
+        {
+            "__VIEWSTATE": "view-state",
+            query_field: "statuto comunale",
+            "__EVENTTARGET": target_id,
+            "__EVENTARGUMENT": '{"type":"search_start"}',
+        },
+        multipart=True,
+    )
+
+
 def test_report_markdown_contains_statistics_and_local_document_links(
     tmp_path: Path,
 ) -> None:
@@ -808,6 +1787,7 @@ def test_report_markdown_contains_statistics_and_local_document_links(
 def test_run_scraper_writes_downloads_summary_and_report(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
 ) -> None:
     csv_path = tmp_path / "comuni.csv"
     with csv_path.open("w", encoding="utf-8", newline="") as csv_file:
@@ -839,6 +1819,7 @@ def test_run_scraper_writes_downloads_summary_and_report(
         "src.scraper.main.SiteNavigator.get_page_html",
         lambda self, url: "<p>Ultimo aggiornamento: 15/04/2024</p>",
     )
+    monkeypatch.setattr("src.scraper.pdf_utils.shutil.which", lambda _: None)
     pdf_content = _make_pdf()
     session = Mock(spec=requests.Session)
     session.get.side_effect = [
@@ -875,6 +1856,7 @@ def test_run_scraper_writes_downloads_summary_and_report(
     regulation_metadata = json.loads(regulation_meta_path.read_text(encoding="utf-8"))
     assert statute_metadata["data_ultima_modifica_pagina"] == "2024-04-15"
     assert statute_metadata["stato"] == "scaricato"
+    assert statute_metadata["validazione_pdfa"] == "non_verificabile"
     assert len(statute_metadata["hash_sha256"]) == 64
     assert regulation_metadata["tipo_documento"] == "regolamento"
     assert (output_dir / "Statuto.pdf").read_bytes() == pdf_content
@@ -888,6 +1870,84 @@ def test_run_scraper_writes_downloads_summary_and_report(
     assert summary["statuti_trovati"] == 1
     assert summary["regolamenti_referendum_trovati"] == 1
     assert "[✅ Statuto](../downloads/comunediprova/Statuto.pdf)" in report
+    assert (
+        "Statuto comunale reperito fuori dalla sezione Amministrazione Trasparente"
+        in caplog.text
+    )
+    error_log = (reports_dir / "scraper_error.log").read_text(encoding="utf-8")
+    assert (
+        "Statuto comunale reperito fuori dalla sezione Amministrazione Trasparente"
+        in error_log
+    )
+    assert "Anomalia PDF/A" in error_log
+
+
+def test_run_scraper_logs_and_preserves_non_pdf_document(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    csv_path = tmp_path / "comuni.csv"
+    csv_path.write_text(
+        "codice_istat,comune,comunita_di_valle,url_sito_ufficiale\n"
+        "22001,Comune di Prova,Valle di Prova,https://comune.example.it/\n",
+        encoding="utf-8",
+    )
+    candidate = _candidate(
+        "statuto",
+        "Statuto comunale",
+        "https://comune.example.it/files/statuto.doc",
+    )
+    monkeypatch.setattr(
+        "src.scraper.main.SiteNavigator.find_documents",
+        lambda self, community: [candidate],
+    )
+    monkeypatch.setattr(
+        "src.scraper.main.SiteNavigator.get_page_html",
+        lambda self, url: "<p>Statuto comunale</p>",
+    )
+    session = Mock(spec=requests.Session)
+    session.get.return_value = SimpleNamespace(
+        status_code=200,
+        url=candidate.file_url,
+        content=b"original Word file",
+        headers={"Content-Type": "application/msword"},
+    )
+    settings = {
+        "paths": {
+            "comuni_list": str(csv_path),
+            "downloads_dir": str(tmp_path / "data" / "downloads"),
+            "reports_dir": str(tmp_path / "data" / "reports"),
+        },
+        "http": {
+            "user_agent": "offline-test",
+            "request_timeout_sec": 1,
+            "delay_between_requests_sec": 0,
+            "allowed_url_schemes": ["http", "https"],
+        },
+        "scraper": dict(_SCRAPER_SETTINGS),
+    }
+
+    with caplog.at_level(logging.WARNING):
+        result = run_scraper(
+            settings,
+            continue_after_error=True,
+            session=session,
+        )
+
+    output_dir = tmp_path / "data" / "downloads" / "comunediprova"
+    assert result == 0
+    assert (output_dir / "Statuto.doc").read_bytes() == b"original Word file"
+    metadata = json.loads(
+        (output_dir / "Statuto.meta.json").read_text(encoding="utf-8")
+    )
+    assert metadata["validazione_pdfa"] == "non_applicabile"
+    assert "Anomalia formato" in caplog.text
+    assert "non PDF" in caplog.text
+    error_log = (
+        tmp_path / "data" / "reports" / "scraper_error.log"
+    ).read_text(encoding="utf-8")
+    assert "Anomalia formato" in error_log
 
 
 def test_dry_run_does_not_download_or_write_files(

@@ -17,6 +17,13 @@ def municipality_slugs(name: str) -> list[str]:
     slugs = [normalize_slug(name)]
     if "-" in name:
         slugs.append(normalize_slug(name.split("-", maxsplit=1)[0].strip()))
+        slugs.append(
+            "-".join(
+                normalize_slug(part.strip())
+                for part in name.split("-")
+                if part.strip()
+            )
+        )
     components = [
         component
         for component in re.split(r"[\s-]+", name.strip())
