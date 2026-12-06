@@ -169,7 +169,24 @@ def run_scraper(
                     community.codice_istat,
                     error,
                 )
-            if result.errors and not continue_after_error:
+            for error in result.institutional_errors.values():
+                LOGGER.error(
+                    "Comune %s (%s): errore istituzionale: %s",
+                    community.comune,
+                    community.codice_istat,
+                    error,
+                )
+            for kind_errors in result.document_errors.values():
+                for error in kind_errors:
+                    LOGGER.warning(
+                        "Comune %s (%s): anomalia del documento: %s",
+                        community.comune,
+                        community.codice_istat,
+                        error,
+                    )
+            if (
+                result.errors or result.institutional_errors or result.document_errors
+            ) and not continue_after_error:
                 exit_code = 1
                 break
 
@@ -209,7 +226,10 @@ def _process_community(
     """Trova, verifica e archivia i documenti di un comune."""
     scraper_settings = _mapping_section(settings, "scraper")
     candidates = navigator.find_documents(community)
-    result = CommunityResult(community=community)
+    result = CommunityResult(
+        community=community,
+        errors=list(navigator.technical_errors),
+    )
     found_kinds = {candidate.tipo_documento for candidate in candidates}
 
     discovery_warnings = scraper_settings.get("discovery_warnings", {})
@@ -225,6 +245,7 @@ def _process_community(
                 anomaly,
             )
 
+    transparency_configuration_error_added = False
     for candidate in candidates:
         if candidate.tipo_documento == "statuto":
             title = fold_text(candidate.titolo_ufficiale)
@@ -244,19 +265,36 @@ def _process_community(
                         anomaly,
                     )
                     break
-        is_in_transparency_section = _is_in_transparency_acts_section(
-            candidate.pagina_scheda_url
+        is_in_transparency_section = (
+            navigator.document_found_in_transparency_section(candidate)
+            or _is_in_transparency_acts_section(candidate.pagina_scheda_url)
         )
-        if candidate.tipo_documento == "statuto" and not is_in_transparency_section:
-            page_html = navigator.get_page_html(candidate.pagina_scheda_url)
+        if not is_in_transparency_section:
+            try:
+                page_html = navigator.get_page_html(candidate.pagina_scheda_url)
+            except (NavigationError, requests.RequestException) as error:
+                result.errors.append(
+                    f"Verifica della scheda {candidate.pagina_scheda_url} "
+                    f"non riuscita: {error}"
+                )
+                page_html = ""
             is_in_transparency_section = _is_in_transparency_acts_section(
                 candidate.pagina_scheda_url,
                 page_html,
             )
-        if candidate.tipo_documento == "statuto" and not is_in_transparency_section:
+        if (
+            not is_in_transparency_section
+            and navigator.transparency_section_checked
+        ):
+            document_label = (
+                "Statuto comunale"
+                if candidate.tipo_documento == "statuto"
+                else "Regolamento su referendum o partecipazione popolare"
+            )
             anomaly = (
-                "Statuto comunale reperito fuori dalla sezione Amministrazione "
-                "Trasparente > Disposizioni generali > Atti generali: "
+                f"{document_label} reperito fuori dalla sezione "
+                "Amministrazione Trasparente > Disposizioni generali > Atti "
+                f"generali (non risulta presente nella sezione): "
                 f"{candidate.pagina_scheda_url}"
             )
             result.anomalies.append(anomaly)
@@ -266,6 +304,17 @@ def _process_community(
                 community.codice_istat,
                 anomaly,
             )
+        elif (
+            not is_in_transparency_section
+            and not navigator.transparency_section_configured
+            and not transparency_configuration_error_added
+        ):
+            result.errors.append(
+                "Verifica della sezione Amministrazione Trasparente > "
+                "Disposizioni generali > Atti generali non eseguita: "
+                "nessun percorso della sezione è configurato."
+            )
+            transparency_configuration_error_added = True
 
     for candidate in candidates:
         try:
@@ -279,10 +328,14 @@ def _process_community(
                 dry_run=dry_run,
                 force=force,
             )
+        except PDFValidationError as error:
+            result.document_errors.setdefault(candidate.tipo_documento, []).append(
+                f"{candidate.titolo_ufficiale}: PDF non leggibile o non valido: {error}"
+            )
+            continue
         except (
             DownloadError,
             NavigationError,
-            PDFValidationError,
             ScraperHTTPError,
             requests.RequestException,
             OSError,
@@ -292,7 +345,6 @@ def _process_community(
 
         result.documents.append(metadata)
         for anomaly in anomalies:
-            result.anomalies.append(f"{candidate.titolo_ufficiale}: {anomaly}")
             LOGGER.warning(
                 "Comune %s (%s), documento %s: %s",
                 community.comune,
@@ -309,11 +361,21 @@ def _process_community(
                 metadata["stato"],
             )
 
-    if "statuto" not in found_kinds:
-        result.errors.append("Statuto comunale non trovato.")
-    if "regolamento" not in found_kinds:
-        result.errors.append(
-            "Nessun regolamento su referendum o partecipazione popolare trovato."
+    if (
+        "statuto" not in found_kinds
+        and "statuto" not in navigator.unverified_document_kinds
+    ):
+        result.institutional_errors["statuto"] = (
+            "Statuto comunale non trovato."
+        )
+    if (
+        "regolamento" not in found_kinds
+        and "regolamento" not in navigator.unverified_document_kinds
+    ):
+        result.institutional_errors["regolamento"] = (
+            "Regolamento su referendum o partecipazione popolare non reperibile. "
+            "Il mancato rilevamento non dimostra che il regolamento "
+            "non esista."
         )
     return result
 
@@ -361,10 +423,17 @@ def _process_candidate(
     metadata["file_url"] = downloaded.file_url
     metadata["estensione_file"] = downloaded.file_extension
     metadata["validazione_pdfa"] = downloaded.validazione_pdfa
+    metadata["testo_ricercabile"] = downloaded.testo_ricercabile
+    metadata["anomalia_testo"] = downloaded.anomalia_testo
+    metadata["anomalia_lingua"] = downloaded.anomalia_lingua
+    metadata["anomalia_formato"] = downloaded.anomalia_formato
+    metadata["anomalia_pdfa"] = downloaded.anomalia_pdfa
     anomalies: list[str] = []
     if downloaded.anomalia_lingua:
         metadata["anomalia"] = downloaded.anomalia_lingua
         anomalies.append(f"Anomalia lingua: {downloaded.anomalia_lingua}")
+    if downloaded.anomalia_testo:
+        anomalies.append(f"Anomalia leggibilità: {downloaded.anomalia_testo}")
     if downloaded.anomalia_formato:
         anomalies.append(f"Anomalia formato: {downloaded.anomalia_formato}")
     if downloaded.anomalia_pdfa:

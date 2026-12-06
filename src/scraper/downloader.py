@@ -9,7 +9,7 @@ from urllib.parse import unquote, urlsplit
 
 from src.scraper.http_client import HttpClient
 from src.scraper.models import DocumentCandidate
-from src.scraper.pdf_utils import detect_pdf_language, validate_pdfa
+from src.scraper.pdf_utils import analyze_pdf_text, validate_pdfa
 
 
 class DownloadError(RuntimeError):
@@ -29,6 +29,8 @@ class DownloadedDocument:
     validazione_pdfa: str
     anomalia_pdfa: str | None
     anomalia_formato: str | None
+    testo_ricercabile: bool | None
+    anomalia_testo: str | None
 
 
 def download_document(
@@ -60,10 +62,23 @@ def download_document(
             f"Documento non PDF ({extension}): impossibile verificarne la "
             "conformità PDF/A."
         )
+        searchable_text = None
+        text_anomaly = None
     else:
-        language, language_anomaly = detect_pdf_language(content, scraper_settings)
+        text_analysis = analyze_pdf_text(content, scraper_settings)
+        language = text_analysis.lingua_rilevata
+        language_anomaly = text_analysis.anomalia_lingua
         pdfa_status, pdfa_anomaly = validate_pdfa(content, scraper_settings)
         format_anomaly = None
+        searchable_text = text_analysis.has_searchable_text
+        text_anomaly = (
+            None
+            if searchable_text
+            else (
+                "Il PDF non contiene testo estraibile; potrebbe essere una "
+                "scansione senza OCR."
+            )
+        )
     return DownloadedDocument(
         content=content,
         file_url=final_url,
@@ -74,6 +89,8 @@ def download_document(
         validazione_pdfa=pdfa_status,
         anomalia_pdfa=pdfa_anomaly,
         anomalia_formato=format_anomaly,
+        testo_ricercabile=searchable_text,
+        anomalia_testo=text_anomaly,
     )
 
 

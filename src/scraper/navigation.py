@@ -9,7 +9,7 @@ from collections import deque
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from typing import Any, Literal
-from urllib.parse import parse_qsl, urlencode, urljoin, urlsplit, urlunsplit
+from urllib.parse import parse_qsl, unquote, urlencode, urljoin, urlsplit, urlunsplit
 
 import requests
 from bs4 import BeautifulSoup
@@ -36,6 +36,32 @@ _SCRIPT_BASE64_URL_PATTERN = re.compile(
 
 class NavigationError(RuntimeError):
     """Errore HTTP non recuperabile durante la navigazione del portale."""
+
+
+def _is_transparency_acts_route_url(url: str) -> bool:
+    """Riconosce gli endpoint configurati della sezione Atti generali."""
+    parsed_url = urlsplit(url)
+    segments = tuple(
+        fold_text(unquote(segment)).replace("_", "-").replace(" ", "-")
+        for segment in parsed_url.path.split("/")
+        if segment
+    )
+    expected_segments = (
+        "amministrazione-trasparente",
+        "disposizioni-generali",
+        "atti-generali",
+    )
+    if any(
+        segments[index : index + len(expected_segments)] == expected_segments
+        for index in range(len(segments) - len(expected_segments) + 1)
+    ):
+        return True
+
+    query = dict(parse_qsl(parsed_url.query))
+    return (
+        parsed_url.path.casefold().endswith("trasparenzaamministrativadocs.aspx")
+        and query.get("CP") == "3"
+    )
 
 
 @dataclass(frozen=True)
@@ -228,9 +254,20 @@ class SiteNavigator:
         self._http = settings.get("http", {})
         self._client = http_client
         self._page_html: dict[str, str] = {}
+        self.technical_errors: list[str] = []
+        self.unverified_document_kinds: set[DocumentKind] = set()
+        self.transparency_section_configured = False
+        self.transparency_section_checked = False
+        self._transparency_document_keys: set[tuple[DocumentKind, str]] = set()
 
     def find_documents(self, community: Community) -> list[DocumentCandidate]:
         """Restituisce tutti i documenti target individuati per il comune."""
+        self._page_html.clear()
+        self.technical_errors.clear()
+        self.unverified_document_kinds.clear()
+        self.transparency_section_configured = False
+        self.transparency_section_checked = False
+        self._transparency_document_keys.clear()
         home_url = community.url_sito_ufficiale
         home_host = urlsplit(home_url).hostname
         max_document_link_depth = int(self._scraper.get("max_document_link_depth", 2))
@@ -238,6 +275,10 @@ class SiteNavigator:
             [(home_url, 0, None, None, home_url)]
         )
         queued_urls = {home_url}
+        deferred_routes: list[tuple[str, int, PageContext | None, str | None, str]] = []
+        fallback_route_urls: set[str] = set()
+        transparency_route_urls: set[str] = set()
+        transparency_page_urls: set[str] = set()
         search_forms: dict[tuple[str, str, str], _InternalSearchForm] = {}
         for route in self._scraper.get("known_paths", []):
             if not isinstance(route, Mapping):
@@ -257,8 +298,14 @@ class SiteNavigator:
             elif context == "regolamenti":
                 context_type = "regolamenti"
             route_url = urljoin(home_url, path)
+            if _is_transparency_acts_route_url(route_url):
+                transparency_route_urls.add(route_url)
+                transparency_page_urls.add(route_url)
+                self.transparency_section_configured = True
             if route_url not in queued_urls:
-                queue.append((route_url, 0, context_type, None, home_url))
+                route_entry = (route_url, 0, context_type, None, home_url)
+                deferred_routes.append(route_entry)
+                fallback_route_urls.add(route_url)
                 queued_urls.add(route_url)
 
         entrypoint_settings = self._scraper.get("additional_entrypoints", {})
@@ -295,15 +342,46 @@ class SiteNavigator:
                     (entrypoint_url, 0, entrypoint_context, None, home_url)
                 )
                 queued_urls.add(entrypoint_url)
+            if _is_transparency_acts_route_url(entrypoint_url):
+                transparency_route_urls.add(entrypoint_url)
+                transparency_page_urls.add(entrypoint_url)
+                self.transparency_section_configured = True
 
-        has_additional_entrypoints = bool(raw_entrypoints)
+        def queue_deferred_routes() -> None:
+            found_kinds = {
+                document.tipo_documento for document in documents.values()
+            }
+            all_documents_found = {"statuto", "regolamento"}.issubset(found_kinds)
+            queue.extend(
+                route
+                for route in deferred_routes
+                if not all_documents_found or route[0] in transparency_route_urls
+            )
+            deferred_routes.clear()
+
+        def mark_existing_section_candidates(page_url: str) -> None:
+            for candidate in documents.values():
+                if candidate.pagina_scheda_url == page_url:
+                    self._transparency_document_keys.add(
+                        (candidate.tipo_documento, candidate.file_url)
+                    )
+
         visited: set[str] = set()
         documents: dict[tuple[str, str], DocumentCandidate] = {}
         italian_version_queued = False
 
-        while queue:
+        while queue or deferred_routes:
+            if not queue:
+                queue_deferred_routes()
+                if not queue:
+                    break
             url, depth, context_type, context_title, source_page = queue.popleft()
             queued_urls.discard(url)
+            if url in fallback_route_urls and url not in transparency_route_urls and {
+                "statuto",
+                "regolamento",
+            }.issubset({document.tipo_documento for document in documents.values()}):
+                continue
             if url in visited:
                 continue
             visited.add(url)
@@ -312,32 +390,58 @@ class SiteNavigator:
                 response = self._client.get(url)
             except requests.Timeout:
                 LOGGER.warning("Timeout durante la navigazione di %s; salto la pagina", url)
+                if url in transparency_route_urls:
+                    self.technical_errors.append(
+                        f"Timeout durante la verifica della sezione Atti generali: {url}"
+                    )
                 continue
             status_code = int(response.status_code)
             if status_code in {404, 410}:
+                if url in transparency_route_urls:
+                    self.transparency_section_checked = True
                 continue
             if status_code == 429:
                 LOGGER.warning(
                     "HTTP 429 durante la navigazione di %s; salto la pagina",
                     url,
                 )
+                if url in transparency_route_urls:
+                    self.technical_errors.append(
+                        f"HTTP 429 durante la verifica della sezione Atti generali: {url}"
+                    )
                 continue
-            if status_code >= 500 and has_additional_entrypoints:
-                page_host = (urlsplit(url).hostname or "").casefold()
-                if page_host == (home_host or "").casefold():
-                    LOGGER.warning(
-                        "HTTP %d sul sito principale di %s; proseguo con gli "
-                        "entrypoint aggiuntivi configurati",
+            if status_code >= 500:
+                if url in transparency_route_urls:
+                    self._record_server_error(
                         status_code,
-                        community.comune,
+                        "durante la verifica della sezione Atti generali",
+                        url,
+                        None,
                     )
                     continue
+                self._record_server_error(
+                    status_code,
+                    "durante la navigazione",
+                    url,
+                    None if url in fallback_route_urls else context_type,
+                )
+                continue
             if status_code >= 400:
+                if url in transparency_route_urls:
+                    self.technical_errors.append(
+                        f"HTTP {status_code} durante la verifica della sezione "
+                        f"Atti generali: {url}"
+                    )
+                    continue
                 raise NavigationError(
                     f"HTTP {status_code} durante la navigazione di {url}"
                 )
 
             final_url = str(response.url or url)
+            if url in transparency_page_urls:
+                transparency_page_urls.add(final_url)
+            if url in transparency_route_urls:
+                self.transparency_section_checked = True
             if not _is_allowed_document_host(final_url, home_host, self._scraper):
                 continue
             visited.add(final_url)
@@ -362,6 +466,10 @@ class SiteNavigator:
                     documents[(candidate.tipo_documento, candidate.file_url)] = (
                         candidate
                     )
+                    if url in transparency_page_urls:
+                        self._transparency_document_keys.add(
+                            (candidate.tipo_documento, candidate.file_url)
+                        )
                 continue
 
             html = str(response.text)
@@ -389,6 +497,22 @@ class SiteNavigator:
             )
             for candidate in candidates:
                 documents[(candidate.tipo_documento, candidate.file_url)] = candidate
+                if final_url in transparency_page_urls:
+                    self._transparency_document_keys.add(
+                        (candidate.tipo_documento, candidate.file_url)
+                    )
+
+            if depth == 0 and context_type is None:
+                self._search_missing_documents(
+                    community,
+                    home_host,
+                    visited,
+                    search_forms.values(),
+                    documents,
+                    kinds=("statuto", "regolamento"),
+                )
+                if deferred_routes:
+                    queue_deferred_routes()
 
             if not italian_version_queued:
                 italian_url = _italian_version_url(
@@ -411,6 +535,9 @@ class SiteNavigator:
                 and page_host.casefold() != home_host.casefold()
             ):
                 for grid_url in _maggioli_grid_urls(soup, final_url):
+                    if final_url in transparency_page_urls:
+                        transparency_page_urls.add(grid_url)
+                        mark_existing_section_candidates(grid_url)
                     if (
                         _is_allowed_document_host(
                             grid_url, home_host, self._scraper
@@ -428,6 +555,8 @@ class SiteNavigator:
                             )
                         )
                         queued_urls.add(grid_url)
+                        if final_url in transparency_page_urls:
+                            transparency_page_urls.add(grid_url)
 
             if depth >= max_document_link_depth:
                 continue
@@ -462,6 +591,9 @@ class SiteNavigator:
                 if kind is None:
                     continue
                 for target_url in target_urls:
+                    if final_url in transparency_page_urls:
+                        transparency_page_urls.add(target_url)
+                        mark_existing_section_candidates(target_url)
                     if not _is_allowed_document_host(
                         target_url, home_host, self._scraper
                     ):
@@ -508,7 +640,7 @@ class SiteNavigator:
                 documents,
             )
 
-        candidates = list(documents.values())
+        candidates = _prefer_pdf_over_signed_duplicates(list(documents.values()))
         statutes = [
             candidate
             for candidate in candidates
@@ -530,6 +662,24 @@ class SiteNavigator:
             candidates.insert(0, selected_statute)
         return candidates
 
+    def _record_server_error(
+        self,
+        status_code: int,
+        operation: str,
+        url: str,
+        context: PageContext | None,
+    ) -> None:
+        """Registra errori temporanei e i documenti non verificabili."""
+        message = f"HTTP {status_code} {operation} {url}"
+        if message not in self.technical_errors:
+            self.technical_errors.append(message)
+        if context == "statuto":
+            self.unverified_document_kinds.add("statuto")
+        elif context in {"regolamento", "regolamenti"}:
+            self.unverified_document_kinds.add("regolamento")
+        else:
+            self.unverified_document_kinds.update({"statuto", "regolamento"})
+
     def _search_missing_documents(
         self,
         community: Community,
@@ -537,13 +687,15 @@ class SiteNavigator:
         visited: set[str],
         search_forms: Iterable[_InternalSearchForm],
         documents: dict[tuple[str, str], DocumentCandidate],
+        *,
+        kinds: tuple[DocumentKind, ...] = ("statuto", "regolamento"),
     ) -> None:
         """Cerca i documenti mancanti nei form interni rilevati sul portale."""
         query_settings = self._scraper.get("internal_search_queries", {})
         max_results = int(self._scraper.get("internal_search_max_results", 5))
         allowed_schemes = list(self._http.get("allowed_url_schemes", ["http", "https"]))
 
-        for kind in ("statuto", "regolamento"):
+        for kind in kinds:
             if any(document.tipo_documento == kind for document in documents.values()):
                 continue
             raw_queries = (
@@ -610,6 +762,11 @@ class SiteNavigator:
                             "proseguo con le altre ricerche",
                             query,
                             search_url,
+                        )
+                        continue
+                    if status_code >= 500:
+                        self._record_server_error(
+                            status_code, "durante la ricerca interna", search_url, kind
                         )
                         continue
                     if status_code >= 400:
@@ -703,6 +860,14 @@ class SiteNavigator:
                                     "HTTP 429 leggendo il risultato di ricerca %s; "
                                     "proseguo",
                                     page_url,
+                                )
+                                continue
+                            if page_status >= 500:
+                                self._record_server_error(
+                                    page_status,
+                                    "durante la lettura del risultato di ricerca",
+                                    page_url,
+                                    kind,
                                 )
                                 continue
                             if page_status >= 400:
@@ -813,6 +978,14 @@ class SiteNavigator:
                                         attachment_response.status_code
                                     )
                                     if attachment_status in {404, 410, 429}:
+                                        continue
+                                    if attachment_status >= 500:
+                                        self._record_server_error(
+                                            attachment_status,
+                                            "durante la lettura dell'allegato",
+                                            attachment_url,
+                                            kind,
+                                        )
                                         continue
                                     if attachment_status >= 400:
                                         raise NavigationError(
@@ -1027,6 +1200,14 @@ class SiteNavigator:
                             portal_origin,
                         )
                         continue
+                    if status_code >= 500:
+                        self._record_server_error(
+                            status_code,
+                            "durante la ricerca globale J-CityGov",
+                            endpoint_url,
+                            kind,
+                        )
+                        continue
                     if status_code >= 400:
                         raise NavigationError(
                             f"HTTP {status_code} durante la ricerca globale "
@@ -1138,6 +1319,14 @@ class SiteNavigator:
                 result_url,
             )
             return False
+        if status_code >= 500:
+            self._record_server_error(
+                status_code,
+                "durante la lettura del risultato J-CityGov",
+                result_url,
+                kind,
+            )
+            return False
         if status_code >= 400:
             raise NavigationError(
                 f"HTTP {status_code} durante la lettura del risultato J-CityGov "
@@ -1189,6 +1378,14 @@ class SiteNavigator:
                 file_status = int(file_response.status_code)
                 if file_status in {404, 410, 429}:
                     continue
+                if file_status >= 500:
+                    self._record_server_error(
+                        file_status,
+                        "durante la lettura dell'allegato J-CityGov",
+                        file_url,
+                        kind,
+                    )
+                    continue
                 if file_status >= 400:
                     raise NavigationError(
                         f"HTTP {file_status} leggendo l'allegato J-CityGov "
@@ -1228,6 +1425,15 @@ class SiteNavigator:
         html = str(response.text)
         self._page_html[url] = html
         return html
+
+    def document_found_in_transparency_section(
+        self,
+        candidate: DocumentCandidate,
+    ) -> bool:
+        """Indica se il link al file è stato individuato navigando Atti generali."""
+        return (candidate.tipo_documento, candidate.file_url) in (
+            self._transparency_document_keys
+        )
 
 
 def _classify_document(
@@ -1311,6 +1517,51 @@ def _contains_any_keyword(text: str, keywords: Iterable[Any]) -> bool:
 def _normalize_search_text(text: str) -> str:
     """Normalizza accenti e separatori per confrontare termini completi."""
     return " ".join(re.sub(r"[\W_]+", " ", fold_text(text)).split())
+
+
+def _prefer_pdf_over_signed_duplicates(
+    candidates: list[DocumentCandidate],
+) -> list[DocumentCandidate]:
+    """Preferisce il PDF al file .p7m firmato dello stesso documento.
+
+    Quando lo stesso documento è disponibile sia come PDF sia come involucro
+    ``.p7m``, viene conservato solo il PDF: il ``.p7m`` può essere usato
+    al massimo per la verifica della firma digitale, che richiede software
+    locale e non è eseguita dallo scraper.
+    """
+    preferred: list[DocumentCandidate] = []
+    for candidate in candidates:
+        if not _is_signed_document_url(candidate.file_url):
+            preferred.append(candidate)
+            continue
+        identity = (candidate.tipo_documento, _document_identity(candidate.file_url))
+        if any(
+            other.tipo_documento == candidate.tipo_documento
+            and _document_identity(other.file_url) == _document_identity(
+                candidate.file_url
+            )
+            for other in preferred
+        ):
+            LOGGER.info(
+                "Preferisco il PDF al file .p7m firmato per %s: %s",
+                candidate.titolo_ufficiale,
+                candidate.file_url,
+            )
+            continue
+        preferred.append(candidate)
+    return preferred
+
+
+def _is_signed_document_url(url: str) -> bool:
+    """Riconosce i file .p7m (involucro di firma digitale) dall'URL."""
+    return urlsplit(url).path.casefold().endswith(".p7m")
+
+
+def _document_identity(url: str) -> str:
+    """Normalizza il nome del file per confrontare PDF e .p7m equivalenti."""
+    name = urlsplit(url).path.rsplit("/", maxsplit=1)[-1].casefold()
+    name = name.removesuffix(".p7m")
+    return name.removesuffix(".pdf")
 
 
 def _statute_candidate_score(

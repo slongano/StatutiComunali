@@ -33,5 +33,7 @@ class CommunityResult:
 
     community: Community
     documents: list[dict[str, Any]] = field(default_factory=list)
+    institutional_errors: dict[DocumentKind, str] = field(default_factory=dict)
+    document_errors: dict[DocumentKind, list[str]] = field(default_factory=dict)
     errors: list[str] = field(default_factory=list)
     anomalies: list[str] = field(default_factory=list)

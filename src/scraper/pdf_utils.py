@@ -4,6 +4,7 @@ import shutil
 import subprocess
 import tempfile
 from collections.abc import Mapping
+from dataclasses import dataclass
 from io import BytesIO
 from pathlib import Path
 from typing import Any, Literal
@@ -15,6 +16,15 @@ from pypdf.errors import PdfReadError
 from src.scraper.text_utils import fold_text
 
 PDFAVerificationStatus = Literal["conforme", "non_conforme", "non_verificabile"]
+
+
+@dataclass(frozen=True)
+class PDFTextAnalysis:
+    """Esito dell'estrazione del testo e del riconoscimento linguistico."""
+
+    lingua_rilevata: str
+    anomalia_lingua: str | None
+    has_searchable_text: bool
 
 
 class PDFValidationError(ValueError):
@@ -141,22 +151,40 @@ def detect_pdf_language(
     settings: Mapping[str, Any],
 ) -> tuple[str, str | None]:
     """Valida il PDF e classifica il testo iniziale come italiano/tedesco."""
+    analysis = analyze_pdf_text(content, settings)
+    return analysis.lingua_rilevata, analysis.anomalia_lingua
+
+
+def analyze_pdf_text(
+    content: bytes,
+    settings: Mapping[str, Any],
+) -> PDFTextAnalysis:
+    """Classifica la lingua e controlla se il PDF contiene testo estraibile."""
     pdf_content = _extract_pdf_payload(content)
     try:
         reader = PdfReader(BytesIO(pdf_content), strict=False)
         if not reader.pages:
             raise PDFValidationError("Il PDF non contiene pagine.")
         page_limit = int(settings.get("max_pdf_pages_for_language_check", 3))
-        extracted_text = "\n".join(
-            reader.pages[index].extract_text() or ""
-            for index in range(min(len(reader.pages), page_limit))
-        )
+        language_text: list[str] = []
+        has_searchable_text = False
+        for index, page in enumerate(reader.pages):
+            page_text = page.extract_text() or ""
+            if page_text.strip():
+                has_searchable_text = True
+            if index < page_limit:
+                language_text.append(page_text)
     except (PdfReadError, EOFError, ValueError) as error:
         if isinstance(error, PDFValidationError):
             raise
         raise PDFValidationError(f"PDF non leggibile: {error}") from error
 
-    return classify_language(extracted_text, settings)
+    language, language_anomaly = classify_language("\n".join(language_text), settings)
+    return PDFTextAnalysis(
+        lingua_rilevata=language,
+        anomalia_lingua=language_anomaly,
+        has_searchable_text=has_searchable_text,
+    )
 
 
 def classify_language(

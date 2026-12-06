@@ -18,6 +18,8 @@ Per verificare la conformità PDF/A installa [veraPDF](https://docs.verapdf.org/
 
 Gli allegati `.doc` e `.docx` vengono conservati nel formato originale; lo scraper registra un warning perché non sono PDF e non possono essere verificati rispetto a PDF/A.
 
+Quando lo stesso documento è disponibile sia come PDF sia come file `.p7m` firmato, lo scraper preferisce il PDF e non scarica il `.p7m`. Il `.p7m` può servire solo per la verifica della firma digitale, che richiede software dedicato in locale (ad esempio un verificatore CAd) e non è eseguita dallo scraper.
+
 ## Workflow con Agenti IA
 1. Aggiorna prima la specifica in `architecture/` se cambiano requisiti o flussi dati.
 2. Chiedi all'agente IA di implementare il codice facendo riferimento esplicito al file in `architecture/`.
