@@ -30,7 +30,8 @@ Per lo statuto presente nel catalogo nazionale, il programma verifica che il PDF
 | Denominazione del comune/provincia nel testo | Ricerca del nome del comune (e normalizzazioni, es. accentazione) nel testo estratto. |
 | Nome file conforme | Il file pubblicato sul catalogo usa lettere minuscole, senza spazi o caratteri speciali, parole separate da `_` (es. `barberino_val_delsa.pdf`). |
 | File non protetto da password | Il PDF si apre e si legge senza password. |
-| Firma digitale | Presenza di firma PAdES/CAdES nel PDF (rilevamento strutturale); la verifica completa della firma richiede software locale dedicato ed è fuori ambito. |
+
+La firma digitale è un requisito delle **modalità di invio**, non del documento: il DAIT estrae il PDF dalla busta p7m e pubblica nella raccolta solo il PDF. La firma non è quindi parte del documento nella raccolta e non è verificata.
 
 I criteri non verificabili automaticamente in modo affidabile (es. presenza del foglio notizie e dell'autodichiarazione, che sono atti separati dall'invio) non sono classificati: il report riporta solo l'esito dei criteri realmente controllati, senza inferenze.
 
@@ -92,7 +93,7 @@ flowchart TD
     CheckReg --> RegDocs[Scarica Statuto_regione.pdf ed eventuali Regolamenti]
     RegDocs --> CheckNat[Apre scheda comune su DAIT Nazionale]
     CheckNat --> NatDocs[Scarica Statuto_nazionale.pdf e legge note stato]
-    NatDocs --> DAITCheck[Verifica conformità formale DAIT: A4, testo nativo, nome file, password, firma]
+    NatDocs --> DAITCheck[Verifica conformità formale DAIT: A4, testo nativo, nome file, password]
 
     DAITCheck --> Compare[Confronta hash SHA-256 con Statuto.pdf comunale]
     Compare --> HashMatch{Hash identici?}
