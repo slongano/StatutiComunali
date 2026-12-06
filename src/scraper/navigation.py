@@ -1558,10 +1558,18 @@ def _is_signed_document_url(url: str) -> bool:
 
 
 def _document_identity(url: str) -> str:
-    """Normalizza il nome del file per confrontare PDF e .p7m equivalenti."""
+    """Normalizza il nome del file per confrontare PDF e .p7m equivalenti.
+
+    Ignora anche gli identificativi numerici degli endpoint di download dei
+    CMS (es. OpenCity ``/content/download/2449/47710/file/...`` e
+    ``/ocmultibinary/download/2449/47712/4/<hash>.p7m/file/...``), che
+    differiscono tra la versione PDF e quella firmata dello stesso documento.
+    """
     name = urlsplit(url).path.rsplit("/", maxsplit=1)[-1].casefold()
+    name = unquote(name)
     name = name.removesuffix(".p7m")
-    return name.removesuffix(".pdf")
+    name = name.removesuffix(".pdf")
+    return re.sub(r"[^a-z0-9]+", "", name)
 
 
 def _statute_candidate_score(

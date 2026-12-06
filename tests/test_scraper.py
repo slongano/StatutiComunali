@@ -1310,6 +1310,117 @@ def test_navigator_prefers_pdf_over_signed_p7m_duplicate() -> None:
     }
 
 
+def test_navigator_prefers_pdf_over_p7m_with_cms_download_urls() -> None:
+    """Copia i pattern URL reali di Pergine Valsugana (OpenCity/J-CityGov)."""
+    home_url = "https://comune.example.it/"
+    regulation_page = "https://comune.example.it/regolamento-partecipazione"
+    statute_page = "https://comune.example.it/statuto"
+    statute_file = "https://comune.example.it/files/statuto.pdf"
+    regulation_pdf = (
+        "https://comune.example.it/content/download/2449/47710/file/"
+        "Regolamento_sugli_iIstituti_di_partecipazione.pdf"
+    )
+    regulation_p7m = (
+        "https://comune.example.it/ocmultibinary/download/2449/47712/4/"
+        "080c13cc12d9e7adc2db2bb126a404c7.p7m/file/"
+        "Regolamento%2Bsugli%2BiIstituti%2Bdi%2Bpartecipazione.p7m"
+    )
+    responses = {
+        home_url: SimpleNamespace(
+            status_code=200,
+            url=home_url,
+            content=b"<html><body>"
+            b'<a href="/statuto">Statuto comunale vigente</a>'
+            b'<a href="/regolamento-partecipazione">'
+            b"Regolamento sugli istituti di partecipazione</a>"
+            b"</body></html>",
+            text=(
+                '<html><body><a href="/statuto">Statuto comunale vigente</a>'
+                '<a href="/regolamento-partecipazione">'
+                "Regolamento sugli istituti di partecipazione</a></body></html>"
+            ),
+            headers={"Content-Type": "text/html"},
+        ),
+        statute_page: SimpleNamespace(
+            status_code=200,
+            url=statute_page,
+            content=b"<html><body><div><h1>Statuto comunale</h1>"
+            b'<a href="/files/statuto.pdf">Scarica</a></div></body></html>',
+            text=(
+                "<html><body><div><h1>Statuto comunale</h1>"
+                '<a href="/files/statuto.pdf">Scarica</a></div></body></html>'
+            ),
+            headers={"Content-Type": "text/html"},
+        ),
+        regulation_page: SimpleNamespace(
+            status_code=200,
+            url=regulation_page,
+            content=(
+                b"<html><body><div><h1>Regolamento sugli istituti di "
+                b"partecipazione</h1>"
+                b'<a href="/content/download/2449/47710/file/'
+                b'Regolamento_sugli_iIstituti_di_partecipazione.pdf">'
+                b"Regolamento sugli iIstituti di partecipazione</a>"
+                b'<a href="/ocmultibinary/download/2449/47712/4/'
+                b'080c13cc12d9e7adc2db2bb126a404c7.p7m/file/'
+                b'Regolamento%2Bsugli%2BiIstituti%2Bdi%2Bpartecipazione.p7m">'
+                b"Regolamento sugli iIstituti di partecipazione.p7m</a>"
+                b"</div></body></html>"
+            ),
+            text=(
+                "<html><body><div><h1>Regolamento sugli istituti di "
+                "partecipazione</h1>"
+                '<a href="/content/download/2449/47710/file/'
+                'Regolamento_sugli_iIstituti_di_partecipazione.pdf">'
+                "Regolamento sugli iIstituti di partecipazione</a>"
+                '<a href="/ocmultibinary/download/2449/47712/4/'
+                '080c13cc12d9e7adc2db2bb126a404c7.p7m/file/'
+                'Regolamento%2Bsugli%2BiIstituti%2Bdi%2Bpartecipazione.p7m">'
+                "Regolamento sugli iIstituti di partecipazione.p7m</a>"
+                "</div></body></html>"
+            ),
+            headers={"Content-Type": "text/html"},
+        ),
+        statute_file: SimpleNamespace(
+            status_code=200,
+            url=statute_file,
+            content=b"%PDF-1.4",
+            text="",
+            headers={"Content-Type": "application/pdf"},
+        ),
+        regulation_pdf: SimpleNamespace(
+            status_code=200,
+            url=regulation_pdf,
+            content=b"%PDF-1.4",
+            text="",
+            headers={"Content-Type": "application/pdf"},
+        ),
+        regulation_p7m: SimpleNamespace(
+            status_code=200,
+            url=regulation_p7m,
+            content=b"%PDF-1.4",
+            text="",
+            headers={"Content-Type": "application/pkcs7-mime"},
+        ),
+    }
+    client = Mock()
+    client.get.side_effect = lambda url: responses.get(
+        url,
+        SimpleNamespace(status_code=404, url=url, content=b"", text="", headers={}),
+    )
+    settings = {
+        "http": {"allowed_url_schemes": ["http", "https"]},
+        "scraper": _SCRAPER_SETTINGS,
+    }
+
+    documents = SiteNavigator(settings, client).find_documents(_community())
+
+    assert {(item.tipo_documento, item.file_url) for item in documents} == {
+        ("statuto", statute_file),
+        ("regolamento", regulation_pdf),
+    }
+
+
 def test_navigator_keeps_p7m_when_no_pdf_duplicate_exists() -> None:
     home_url = "https://comune.example.it/"
     statute_page = "https://comune.example.it/statuto"
