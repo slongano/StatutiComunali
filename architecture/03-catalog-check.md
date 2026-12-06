@@ -18,6 +18,21 @@ Il controllo confronta sempre la versione dei cataloghi con quella **effettivame
 2. **Raccolta Nazionale (Ministero dell'Interno / DAIT):** `https://interno.gov.it` (configurata in `catalogs.national_url`).
    - Struttura paginata con filtri per regione (`TRENTINO-ALTO ADIGE`), tipologia ente (`Comune`) e ricerca per nome ente.
    - Contiene gli **Statuti** (non i regolamenti) ed eventuali note ufficiali sullo stato dell'atto (es. *"Acquisito in data anteriore all'entrata in vigore della L. 265/99, ed in attesa di aggiornamento"*).
+   - **Nota di competenza:** per il Trentino-Alto Adige gli statuti **non** vanno trasmessi al Ministero; la normativa regionale (competenza primaria in materia statutaria) prevede la trasmissione alla Regione e al Commissario del Governo. Il controllo sul catalogo nazionale ha quindi valore puramente informativo/di verifica per questi comuni e le assenze o non conformità non vanno segnalate come obblighi inadempiuti dal comune.
+
+### Verifica conformità formale DAIT
+Per lo statuto presente nel catalogo nazionale, il programma verifica che il PDF rispetti le [modalità di invio degli statuti comunali e provinciali](https://dait.interno.gov.it/territorio-e-autonomie-locali/documentazione/modalita-di-invio-degli-statuti-comunali-e-provinciali) (Circolare prot. 2100/2012), registrando nel `.meta.json` e nel report l'esito di ciascun criterio:
+
+| Criterio | Verifica automatica |
+| --- | --- |
+| PDF "accessibile" (testo nativo, non scansionato) | Estrazione del testo: se il PDF non contiene testo selezionabile è presumibilmente una scansione. |
+| Formato A4 | Controllo delle dimensioni delle pagine (in punti PDF, tolleranza ±2%): 595×842 verticale o 842×595 orizzontale. |
+| Denominazione del comune/provincia nel testo | Ricerca del nome del comune (e normalizzazioni, es. accentazione) nel testo estratto. |
+| Nome file conforme | Il file pubblicato sul catalogo usa lettere minuscole, senza spazi o caratteri speciali, parole separate da `_` (es. `barberino_val_delsa.pdf`). |
+| File non protetto da password | Il PDF si apre e si legge senza password. |
+| Firma digitale | Presenza di firma PAdES/CAdES nel PDF (rilevamento strutturale); la verifica completa della firma richiede software locale dedicato ed è fuori ambito. |
+
+I criteri non verificabili automaticamente in modo affidabile (es. presenza del foglio notizie e dell'autodichiarazione, che sono atti separati dall'invio) non sono classificati: il report riporta solo l'esito dei criteri realmente controllati, senza inferenze.
 
 ## Struttura di Output (`data/downloads/<slug>/`)
 I documenti recuperati dai due cataloghi vengono salvati nella stessa cartella del comune (accanto a `Statuto.pdf` e `<NomeRegolamento>.pdf` scaricati dal sito comunale) con prefissi distintivi e relativi `.meta.json`:
@@ -44,7 +59,8 @@ Per ogni comune, il programma confronta i documenti dei cataloghi con lo `Statut
    - **Estremi di approvazione:** confronta i riferimenti deliberativi (numero e data di delibera) menzionati nelle prime pagine.
    - **Somiglianza del testo:** calcola un indice di somiglianza sul testo normalizzato per distinguere la stessa versione con diversa scansione/impaginazione da versioni di contenuto diverso.
 4. **Note ufficiali del catalogo:** rileva eventuali note di mancato aggiornamento sul portale DAIT (es. *"in attesa di aggiornamento"*) e le riporta nel report senza trattarle come errore tecnico.
-5. **Classificazione dello stato per ciascun catalogo:**
+5. **Conformità formale DAIT:** per lo statuto nazionale presente, applica la verifica dei criteri della sezione "Verifica conformità formale DAIT" e registra l'esito per criterio nel `.meta.json` e nel report.
+6. **Classificazione dello stato per ciascun catalogo:**
 
 | Stato | Significato |
 | --- | --- |
@@ -61,7 +77,7 @@ Per ogni comune, il programma confronta i documenti dei cataloghi con lo `Statut
 ## Report Umanamente Leggibile e Dati Strutturati
 Al termine dell'esecuzione (se non è attivo `-d`), vengono generati in `data/reports/`:
 - **`catalog_check_summary.json`:** riepilogo strutturato per comune con URL delle schede sui cataloghi, hash, date rilevate e stato di allineamento per catalogo.
-- **`catalog_check_report.md`:** report Markdown leggibile con statistiche aggregate e tabella per comune che mostra lo stato sul sito comunale, sul catalogo regionale (Statuto + Regolamento) e sul catalogo nazionale (Statuto). Gli stati `"non_aggiornato"` e `"catalogo_piu_nuovo"` sono evidenziati con il dettaglio delle date confrontate; i casi `"catalogo_piu_nuovo"` sono elencati separatamente come anomalie da verificare.
+- **`catalog_check_report.md`:** report Markdown leggibile con statistiche aggregate e tabella per comune che mostra lo stato sul sito comunale, sul catalogo regionale (Statuto + Regolamento) e sul catalogo nazionale (Statuto). Gli stati `"non_aggiornato"` e `"catalogo_piu_nuovo"` sono evidenziati con il dettaglio delle date confrontate; i casi `"catalogo_piu_nuovo"` sono elencati separatamente come anomalie da verificare. Il report include inoltre una sezione sulla conformità formale DAIT degli statuti nazionali, con i criteri non rispettati per comune.
 
 ## Flusso operativo
 
@@ -76,8 +92,9 @@ flowchart TD
     CheckReg --> RegDocs[Scarica Statuto_regione.pdf ed eventuali Regolamenti]
     RegDocs --> CheckNat[Apre scheda comune su DAIT Nazionale]
     CheckNat --> NatDocs[Scarica Statuto_nazionale.pdf e legge note stato]
+    NatDocs --> DAITCheck[Verifica conformità formale DAIT: A4, testo nativo, nome file, password, firma]
 
-    NatDocs --> Compare[Confronta hash SHA-256 con Statuto.pdf comunale]
+    DAITCheck --> Compare[Confronta hash SHA-256 con Statuto.pdf comunale]
     Compare --> HashMatch{Hash identici?}
     HashMatch -- Sì --> Aligned[Stato: allineato]
     HashMatch -- No --> TextCompare[Confronta testo, date di approvazione ed estremi]
